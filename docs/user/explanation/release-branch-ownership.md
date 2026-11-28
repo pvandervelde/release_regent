@@ -81,7 +81,11 @@ sound way to secure the release path, Release Regent does not trust the branch n
 
 A pull request is only treated as a release PR when its head branch lives in the **base
 repository**, that is, when `pull_request.head.repo.full_name` equals
-`pull_request.base.repo.full_name` (compared case-insensitively). This guarantee applies
+`pull_request.base.repo.full_name` (compared case-insensitively). When the payload also
+carries `head.repo.id` and `base.repo.id`, the numeric ids must be equal as well (an id of `0`
+is rejected as malformed), which also covers a repository that was deleted and recreated
+under the same name. If either id is absent the comparison uses the full names alone. This
+guarantee applies
 everywhere Release Regent recognises a release PR:
 
 - A merged fork PR on `release/v*` is handled as an ordinary merged PR. It never triggers
@@ -94,9 +98,16 @@ everywhere Release Regent recognises a release PR:
 The check fails closed: if the head repository is unknown (for example the fork was deleted,
 so GitHub reports `head.repo` as `null`), the PR is not treated as a release PR.
 
-Every rejection is logged at `warn` level with the message
+The release automation itself repeats the check as defence in depth: the step that tags the
+release, publishes it and deletes the branch refuses a payload whose head is not in the base
+repository (or whose repository information is missing) with an invalid-input error, before
+making any GitHub call.
+
+Rejections are logged with the message
 `Ignoring release branch pattern match: PR head is not in the base repository`, together with
-the head ref and the head and base repository names.
+the head ref and the reason. Routine rejections (for example PR activity events from forks
+or the scan for an existing release PR) are logged at `info` level. A merged fork PR on a
+release branch, and a refusal by the release automation, are logged at `warn` level.
 
 The check is based on repository identity rather than the `fork` flag, because a base
 repository that is itself a fork of another repository must still be able to run its own

@@ -11,6 +11,14 @@ Previously a pull request opened from a fork with a head ref such as `release/v9
 match the pattern. Because branch rulesets only apply to the repository that owns them, this
 bypassed any ruleset restricting who may create `release/v*` branches. Fork-origin PRs are
 now ignored when evaluating the release-PR pattern (merged-PR routing, PR status comments,
-existing-release-PR lookup, and `!set-version`) and each rejection is logged at `warn` level.
-The check fails closed when the head repository is unknown (for example a deleted fork).
-No configuration is required.
+existing-release-PR lookup, and `!set-version`). The check fails closed when the head
+repository is unknown (for example a deleted fork). No configuration is required.
+
+The check is also enforced as defence in depth at the start of `ReleaseAutomator::automate`
+and the `ReleasePrMerged` handler, which now return an invalid-input error for a fork,
+unknown-repository or mismatching payload before any tag, release or branch deletion. When
+both `head.repo.id` and `base.repo.id` are present they must also be equal (an id of `0` is
+rejected); otherwise the comparison falls back to the repository full names. Routine
+per-event rejections are logged at `info` level; `warn` is reserved for a merged fork PR on a
+release branch and the automator/handler refusals. The `rr` sample webhook now carries
+same-repository `head.repo` and `base.repo` information.
