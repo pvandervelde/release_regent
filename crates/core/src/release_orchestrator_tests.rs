@@ -3250,3 +3250,36 @@ async fn test_successive_updates_do_not_accumulate_sentinels() {
         "second entry must be present; body:\n{new_body}"
     );
 }
+
+/// A fork PR whose head ref matches `release/v*` (and carries a higher version)
+/// must NOT be adopted as the existing release PR (#222): a new release branch
+/// and PR are created for the real release instead of a `NoOp`.
+#[tokio::test]
+async fn test_orchestrate_ignores_fork_pr_with_release_branch_name() {
+    let mut fork_pr = make_open_release_pr(500, "release/v9.0.0", None);
+    fork_pr.head.repo = stub_repo("attacker", "testrepo");
+
+    let github = TestGitHub::new().with_search_results(vec![fork_pr]).await;
+    let orchestrator = ReleaseOrchestrator::new(default_config(), &github);
+
+    let result = orchestrator
+        .orchestrate(
+            "testorg",
+            "testrepo",
+            &ver(1, 2, 3),
+            "- feat: add thing [abc1234567890123456789012345678901234567890]",
+            "main",
+            "sha001",
+            "corr-fork",
+        )
+        .await
+        .expect("orchestrate should succeed");
+
+    assert!(
+        matches!(result, OrchestratorResult::Created { .. }),
+        "fork PR must be ignored; expected Created, got {result:?}"
+    );
+    let branches = github.created_branches().await;
+    assert_eq!(branches.len(), 1);
+    assert_eq!(branches[0].0, "release/v1.2.3");
+}

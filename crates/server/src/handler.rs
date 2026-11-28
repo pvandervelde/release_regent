@@ -229,9 +229,12 @@ fn classify_issue_comment_event(payload: &serde_json::Value) -> EventType {
 /// so that the action is visible in logs when diagnosing which events are being
 /// discarded.
 ///
-/// A merged PR whose head branch starts with `{release_branch_prefix}/{version_prefix}` is
-/// classified as [`EventType::ReleasePrMerged`]; all others map to
-/// [`EventType::PullRequestMerged`].
+/// A merged PR whose head branch starts with `{release_branch_prefix}/{version_prefix}` **and**
+/// whose head repository is the base repository is classified as
+/// [`EventType::ReleasePrMerged`]; all others map to
+/// [`EventType::PullRequestMerged`]. A PR from a fork (head repository differs
+/// from base repository, or head repository unknown) is never a release PR even
+/// if its head ref matches the release pattern; a warning is logged.
 ///
 /// # Panics
 ///
@@ -277,6 +280,20 @@ fn classify_pull_request_event(
         .unwrap_or("");
 
     if head_ref.starts_with(release_v_prefix(release_branch_prefix, version_prefix).as_str()) {
+        // Only a head branch in the base repository can be a release PR. A fork
+        // PR with a matching ref name bypasses the base repository's branch
+        // rulesets, so it must be treated as an ordinary merged PR.
+        if let Err(rejection) =
+            release_regent_core::release_automator::payload_release_pr_head_repo_rejection(payload)
+        {
+            warn!(
+                head_ref,
+                reason = %rejection,
+                "Ignoring release branch pattern match: PR head is not in the base repository; \
+                 classifying as PullRequestMerged"
+            );
+            return EventType::PullRequestMerged;
+        }
         EventType::ReleasePrMerged
     } else {
         EventType::PullRequestMerged

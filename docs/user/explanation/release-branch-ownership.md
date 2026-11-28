@@ -72,6 +72,36 @@ branch pattern within that rule. The App could therefore push directly to the de
 and bypass review in any repository that grants it, an authority Release Regent does not need.
 Prefer the scoped `release/v*` ruleset instead.
 
+## Pull requests from forks are never release PRs
+
+A branch ruleset only applies to branches in the repository that owns the ruleset. A pull
+request opened from a **fork** can use any head branch name, including `release/v9.0.0`, and
+the ruleset on the base repository has no say over it. To make the ruleset described above a
+sound way to secure the release path, Release Regent does not trust the branch name alone.
+
+A pull request is only treated as a release PR when its head branch lives in the **base
+repository**, that is, when `pull_request.head.repo.full_name` equals
+`pull_request.base.repo.full_name` (compared case-insensitively). This guarantee applies
+everywhere Release Regent recognises a release PR:
+
+- A merged fork PR on `release/v*` is handled as an ordinary merged PR. It never triggers
+  tagging or a GitHub release.
+- A fork PR on `release/v*` is never adopted as the "existing release PR", so it cannot block,
+  suppress, or hijack the real release PR.
+- A fork PR on `release/v*` gets the normal feature-PR status comment, not the release-PR one.
+- `!set-version` is rejected on a fork PR.
+
+The check fails closed: if the head repository is unknown (for example the fork was deleted,
+so GitHub reports `head.repo` as `null`), the PR is not treated as a release PR.
+
+Every rejection is logged at `warn` level with the message
+`Ignoring release branch pattern match: PR head is not in the base repository`, together with
+the head ref and the head and base repository names.
+
+The check is based on repository identity rather than the `fork` flag, because a base
+repository that is itself a fork of another repository must still be able to run its own
+release PRs.
+
 ## What happens to the branch after the release
 
 After the release PR is merged and the GitHub release is published, Release Regent

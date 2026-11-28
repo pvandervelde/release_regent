@@ -682,6 +682,113 @@ pub fn is_release_pr_branch(branch: &str, branch_prefix: &str, version_prefix: &
     branch.starts_with(&prefix)
 }
 
+/// Why a pull request was rejected as a release-PR candidate by the
+/// head-repository check.
+///
+/// Returned by [`release_pr_head_repo_rejection`] and
+/// [`payload_release_pr_head_repo_rejection`]. The `Display` form is a short,
+/// stable, log-friendly reason string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeadRepoRejection {
+    /// The head repository's `full_name` differs from the base repository's
+    /// `full_name`: the PR comes from a fork (or any other foreign repository).
+    ForeignHeadRepository {
+        /// Full name of the head repository.
+        head: String,
+        /// Full name of the base repository.
+        base: String,
+    },
+    /// The head or base repository information is absent or empty (for
+    /// example the fork was deleted, or the payload is malformed). The check
+    /// fails closed.
+    MissingRepositoryInfo,
+}
+
+impl std::fmt::Display for HeadRepoRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ForeignHeadRepository { head, base } => write!(
+                f,
+                "head repository `{head}` differs from base repository `{base}` (fork pull request)"
+            ),
+            Self::MissingRepositoryInfo => {
+                write!(f, "head or base repository information is missing")
+            }
+        }
+    }
+}
+
+fn compare_head_and_base_repo(
+    head_full_name: Option<&str>,
+    base_full_name: Option<&str>,
+) -> Result<(), HeadRepoRejection> {
+    match (head_full_name, base_full_name) {
+        (Some(head), Some(base)) if !head.is_empty() && !base.is_empty() => {
+            // GitHub repository names are case-insensitive.
+            if head.eq_ignore_ascii_case(base) {
+                Ok(())
+            } else {
+                Err(HeadRepoRejection::ForeignHeadRepository {
+                    head: head.to_string(),
+                    base: base.to_string(),
+                })
+            }
+        }
+        _ => Err(HeadRepoRejection::MissingRepositoryInfo),
+    }
+}
+
+/// Check that a pull request's head branch lives in the **base repository**.
+///
+/// A release PR is only ever created by Release Regent itself, on a branch in
+/// the base repository. A pull request from a fork can carry any head ref name
+/// (including `release/v9.0.0`) while bypassing every branch ruleset of the
+/// base repository, so a head ref matching the release pattern is only
+/// meaningful when the head repository is the base repository.
+///
+/// Returns `Ok(())` when `head.repo.full_name == base.repo.full_name`
+/// (case-insensitive). Fails closed: empty/missing repository information is
+/// rejected.
+///
+/// The `fork` flag of the head repository is deliberately **not** used on its
+/// own: a base repository that is itself a fork would then reject all of its
+/// own release PRs. The full-name comparison already rejects every
+/// cross-repository (fork) pull request.
+///
+/// # Errors
+///
+/// Returns a [`HeadRepoRejection`] describing why the PR is not eligible.
+pub fn release_pr_head_repo_rejection(
+    pr: &crate::traits::github_operations::PullRequest,
+) -> Result<(), HeadRepoRejection> {
+    compare_head_and_base_repo(
+        Some(pr.head.repo.full_name.as_str()),
+        Some(pr.base.repo.full_name.as_str()),
+    )
+}
+
+/// Same check as [`release_pr_head_repo_rejection`] but for a raw webhook
+/// payload, using `pull_request.head.repo.full_name` and
+/// `pull_request.base.repo.full_name`.
+///
+/// A `null` `head.repo` (deleted fork) is rejected (fails closed).
+///
+/// # Errors
+///
+/// Returns a [`HeadRepoRejection`] describing why the PR is not eligible.
+pub fn payload_release_pr_head_repo_rejection(
+    payload: &serde_json::Value,
+) -> Result<(), HeadRepoRejection> {
+    compare_head_and_base_repo(
+        payload
+            .pointer("/pull_request/head/repo/full_name")
+            .and_then(serde_json::Value::as_str),
+        payload
+            .pointer("/pull_request/base/repo/full_name")
+            .and_then(serde_json::Value::as_str),
+    )
+}
+
 #[cfg(test)]
 #[path = "release_automator_tests.rs"]
 mod tests;
