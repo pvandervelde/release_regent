@@ -6009,6 +6009,129 @@ async fn test_batch_refresh_treats_fork_release_pattern_pr_as_regular_pr() {
         .expect("handle_merged_pull_request should succeed");
 
     let updates = github.update_comment_calls.lock().await;
-    assert_eq!(updates.len(), 1, "fork PR must be refreshed as a regular PR");
+    assert_eq!(
+        updates.len(),
+        1,
+        "fork PR must be refreshed as a regular PR"
+    );
     assert_eq!(updates[0].0, 77);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// handle_release_pr_merged defence in depth: fork payloads (#222)
+//
+// Convention chosen: `handle_release_pr_merged` returns
+// `Err(CoreError::InvalidInput)` (as `ReleaseAutomator::automate` does) and
+// performs no GitHub write.
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn release_pr_merged_event_with_repos(
+    head_repo: serde_json::Value,
+    base_repo: serde_json::Value,
+) -> ProcessingEvent {
+    let mut event = release_pr_merged_event();
+    event.payload["pull_request"]["head"]["repo"] = head_repo;
+    event.payload["pull_request"]["base"]["repo"] = base_repo;
+    event
+}
+
+async fn run_release_pr_merged(
+    event: &ProcessingEvent,
+) -> (CoreResult<()>, TestGitHubForLib, SpyNotificationSender) {
+    let github = TestGitHubForLib::new_empty();
+    let config = TestConfigWith::new(config_with_notifications(webhook_notifications(true)));
+    let version_calc = TestVersionCalcForLib::returning("1.2.0");
+    let spy = SpyNotificationSender::new();
+    let processor = ReleaseRegentProcessor::new(github.clone(), config, version_calc, spy.clone());
+    let result = MergedPullRequestHandler::handle_release_pr_merged(&processor, event).await;
+    (result, github, spy)
+}
+
+#[tokio::test]
+async fn test_handle_release_pr_merged_fork_payload_returns_invalid_input() {
+    let event = release_pr_merged_event_with_repos(
+        serde_json::json!({ "full_name": "evil/app", "fork": true }),
+        serde_json::json!({ "full_name": "acme/app" }),
+    );
+
+    let (result, _, _) = run_release_pr_merged(&event).await;
+
+    assert!(
+        matches!(result, Err(CoreError::InvalidInput { .. })),
+        "got {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_handle_release_pr_merged_fork_payload_creates_no_tag_or_release() {
+    let event = release_pr_merged_event_with_repos(
+        serde_json::json!({ "full_name": "evil/app", "fork": true }),
+        serde_json::json!({ "full_name": "acme/app" }),
+    );
+
+    let (_, github, _) = run_release_pr_merged(&event).await;
+
+    assert!(github.created_releases().await.is_empty());
+    assert!(
+        !github.call_log().await.contains(&"create_tag"),
+        "no tag may be created for a fork payload"
+    );
+    assert!(!github.call_log().await.contains(&"create_release"));
+}
+
+#[tokio::test]
+async fn test_handle_release_pr_merged_fork_payload_dispatches_no_release_created_notification() {
+    let event = release_pr_merged_event_with_repos(
+        serde_json::json!({ "full_name": "evil/app", "fork": true }),
+        serde_json::json!({ "full_name": "acme/app" }),
+    );
+
+    let (_, _, spy) = run_release_pr_merged(&event).await;
+
+    let released = spy
+        .webhook_calls()
+        .await
+        .iter()
+        .filter(|c| c.2.get("event").and_then(serde_json::Value::as_str) == Some("release_created"))
+        .count();
+    assert_eq!(released, 0);
+}
+
+#[tokio::test]
+async fn test_handle_release_pr_merged_null_head_repo_is_rejected_without_release() {
+    let event = release_pr_merged_event_with_repos(
+        serde_json::Value::Null,
+        serde_json::json!({ "full_name": "acme/app" }),
+    );
+
+    let (result, github, _) = run_release_pr_merged(&event).await;
+
+    assert!(result.is_err());
+    assert!(github.created_releases().await.is_empty());
+}
+
+#[tokio::test]
+async fn test_handle_release_pr_merged_same_name_different_repo_ids_is_rejected() {
+    let event = release_pr_merged_event_with_repos(
+        serde_json::json!({ "full_name": "acme/app", "id": 111 }),
+        serde_json::json!({ "full_name": "acme/app", "id": 222 }),
+    );
+
+    let (result, github, _) = run_release_pr_merged(&event).await;
+
+    assert!(result.is_err());
+    assert!(github.created_releases().await.is_empty());
+}
+
+#[tokio::test]
+async fn test_handle_release_pr_merged_same_repo_payload_with_ids_still_creates_release() {
+    let event = release_pr_merged_event_with_repos(
+        serde_json::json!({ "full_name": "acme/app", "id": 111 }),
+        serde_json::json!({ "full_name": "acme/app", "id": 111 }),
+    );
+
+    let (result, github, _) = run_release_pr_merged(&event).await;
+
+    result.expect("same-repo release PR must be automated");
+    assert_eq!(github.created_releases().await.len(), 1);
 }

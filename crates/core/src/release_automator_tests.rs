@@ -589,8 +589,10 @@ fn make_release_pr_event(branch: &str, merge_sha: &str, body: &str) -> Processin
             "number": 42,
             "head": {
                 "ref": branch,
-                "sha": merge_sha
+                "sha": merge_sha,
+                "repo": { "full_name": "testorg/testrepo" }
             },
+            "base": { "ref": "main", "repo": { "full_name": "testorg/testrepo" } },
             "merge_commit_sha": merge_sha,
             "body": body
         }
@@ -691,8 +693,10 @@ fn make_release_pr_event_with_title(
             "title": title,
             "head": {
                 "ref": branch,
-                "sha": merge_sha
+                "sha": merge_sha,
+                "repo": { "full_name": "testorg/testrepo" }
             },
+            "base": { "ref": "main", "repo": { "full_name": "testorg/testrepo" } },
             "merge_commit_sha": merge_sha,
             "body": body
         }
@@ -1266,8 +1270,10 @@ async fn test_automate_fallback_sha_used_when_merge_commit_sha_absent() {
             "pull_request": {
                 "head": {
                     "ref": "release/v1.5.0",
-                    "sha": "cafebabe1234567890cafebabe1234567890abcd"
+                    "sha": "cafebabe1234567890cafebabe1234567890abcd",
+                    "repo": { "full_name": "testorg/testrepo" }
                 },
+                "base": { "ref": "main", "repo": { "full_name": "testorg/testrepo" } },
                 "body": ""
             }
         }),
@@ -1829,6 +1835,287 @@ mod head_repo_rejection {
         assert_eq!(
             release_pr_head_repo_rejection(&pr_with("", "acme/app")),
             Err(HeadRepoRejection::MissingRepositoryInfo)
+        );
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Repository identity (id) comparison (#222)
+// ─────────────────────────────────────────────────────────────────────────────
+
+mod head_repo_identity {
+    use crate::release_automator::{
+        payload_release_pr_head_repo_rejection, release_pr_head_repo_rejection,
+    };
+    use serde_json::json;
+
+    fn payload_with_ids(
+        head_name: &str,
+        head_id: serde_json::Value,
+        base_name: &str,
+        base_id: serde_json::Value,
+    ) -> serde_json::Value {
+        json!({ "pull_request": {
+            "head": { "ref": "release/v9.0.0", "repo": { "full_name": head_name, "id": head_id } },
+            "base": { "ref": "main", "repo": { "full_name": base_name, "id": base_id } },
+        }})
+    }
+
+    #[test]
+    fn payload_same_name_but_different_ids_is_rejected() {
+        // A deleted-and-recreated or renamed fork can reuse the base name.
+        let p = payload_with_ids("acme/app", json!(111), "acme/app", json!(222));
+        assert!(payload_release_pr_head_repo_rejection(&p).is_err());
+    }
+
+    #[test]
+    fn payload_different_ids_rejected_regardless_of_order() {
+        let p = payload_with_ids("acme/app", json!(222), "acme/app", json!(111));
+        assert!(payload_release_pr_head_repo_rejection(&p).is_err());
+    }
+
+    #[test]
+    fn payload_equal_nonzero_ids_and_names_is_accepted() {
+        let p = payload_with_ids("acme/app", json!(111), "acme/app", json!(111));
+        assert_eq!(payload_release_pr_head_repo_rejection(&p), Ok(()));
+    }
+
+    #[test]
+    fn payload_head_id_zero_is_rejected() {
+        let p = payload_with_ids("acme/app", json!(0), "acme/app", json!(111));
+        assert!(payload_release_pr_head_repo_rejection(&p).is_err());
+    }
+
+    #[test]
+    fn payload_base_id_zero_is_rejected() {
+        let p = payload_with_ids("acme/app", json!(111), "acme/app", json!(0));
+        assert!(payload_release_pr_head_repo_rejection(&p).is_err());
+    }
+
+    #[test]
+    fn payload_both_ids_zero_is_rejected_even_though_equal() {
+        let p = payload_with_ids("acme/app", json!(0), "acme/app", json!(0));
+        assert!(payload_release_pr_head_repo_rejection(&p).is_err());
+    }
+
+    #[test]
+    fn payload_equal_ids_do_not_override_a_name_mismatch() {
+        let p = payload_with_ids("evil/app", json!(111), "acme/app", json!(111));
+        assert!(payload_release_pr_head_repo_rejection(&p).is_err());
+    }
+
+    #[test]
+    fn payload_without_ids_falls_back_to_name_comparison() {
+        let ok = json!({ "pull_request": {
+            "head": { "repo": { "full_name": "acme/app" } },
+            "base": { "repo": { "full_name": "acme/app" } },
+        }});
+        let bad = json!({ "pull_request": {
+            "head": { "repo": { "full_name": "evil/app" } },
+            "base": { "repo": { "full_name": "acme/app" } },
+        }});
+        assert_eq!(payload_release_pr_head_repo_rejection(&ok), Ok(()));
+        assert!(payload_release_pr_head_repo_rejection(&bad).is_err());
+    }
+
+    fn pr_with_ids(
+        head_id: u64,
+        base_id: u64,
+        head_name: &str,
+        base_name: &str,
+    ) -> crate::traits::github_operations::PullRequest {
+        use crate::traits::github_operations::{
+            GitUser, PullRequest, PullRequestBranch, Repository,
+        };
+        let repo = |id: u64, full: &str| Repository {
+            clone_url: String::new(),
+            default_branch: "main".into(),
+            description: None,
+            full_name: full.into(),
+            homepage: None,
+            id,
+            name: "app".into(),
+            owner: "acme".into(),
+            private: false,
+            ssh_url: String::new(),
+        };
+        let now = chrono::Utc::now();
+        PullRequest {
+            base: PullRequestBranch {
+                ref_name: "main".into(),
+                repo: repo(base_id, base_name),
+                sha: "b".into(),
+            },
+            body: None,
+            created_at: now,
+            draft: false,
+            head: PullRequestBranch {
+                ref_name: "release/v9.0.0".into(),
+                repo: repo(head_id, head_name),
+                sha: "h".into(),
+            },
+            merged_at: None,
+            number: 1,
+            state: "open".into(),
+            title: "t".into(),
+            updated_at: now,
+            user: GitUser {
+                name: "u".into(),
+                email: "u@x".into(),
+                login: Some("u".into()),
+            },
+        }
+    }
+
+    #[test]
+    fn pr_struct_same_name_but_different_ids_is_rejected() {
+        assert!(
+            release_pr_head_repo_rejection(&pr_with_ids(111, 222, "acme/app", "acme/app")).is_err()
+        );
+    }
+
+    #[test]
+    fn pr_struct_equal_nonzero_ids_and_names_is_accepted() {
+        assert_eq!(
+            release_pr_head_repo_rejection(&pr_with_ids(111, 111, "acme/app", "acme/app")),
+            Ok(())
+        );
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ReleaseAutomator::automate defence in depth: fork payloads (#222)
+//
+// Convention chosen: `automate` returns `Err(CoreError::InvalidInput)` (the
+// same variant it already uses for malformed payloads) BEFORE any GitHub call.
+// ─────────────────────────────────────────────────────────────────────────────
+
+mod automate_fork_rejection {
+    use super::*;
+
+    fn event_with_repos(head: serde_json::Value, base: serde_json::Value) -> ProcessingEvent {
+        let mut event = make_release_pr_event(
+            "release/v1.2.3",
+            "deadbeef1234567890deadbeef1234567890abcd",
+            "## Changelog\n\n- feat: add widget\n",
+        );
+        event.payload["pull_request"]["head"]["repo"] = head;
+        event.payload["pull_request"]["base"]["repo"] = base;
+        event
+    }
+
+    fn fork_event() -> ProcessingEvent {
+        event_with_repos(
+            serde_json::json!({ "full_name": "evil/testrepo", "fork": true }),
+            serde_json::json!({ "full_name": "testorg/testrepo" }),
+        )
+    }
+
+    #[tokio::test]
+    async fn fork_payload_is_rejected_with_invalid_input() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+
+        let err = automator
+            .automate("testorg", "testrepo", &fork_event(), "corr-001")
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, CoreError::InvalidInput { .. }), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn fork_payload_creates_no_tag() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+
+        let _ = automator
+            .automate("testorg", "testrepo", &fork_event(), "corr-001")
+            .await;
+
+        assert!(github.created_tags().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fork_payload_creates_no_release() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+
+        let _ = automator
+            .automate("testorg", "testrepo", &fork_event(), "corr-001")
+            .await;
+
+        assert!(github.created_releases().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fork_payload_deletes_no_branch() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+
+        let _ = automator
+            .automate("testorg", "testrepo", &fork_event(), "corr-001")
+            .await;
+
+        assert!(github.deleted_branches().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn payload_with_null_head_repo_is_rejected_without_side_effects() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let event = event_with_repos(
+            serde_json::Value::Null,
+            serde_json::json!({ "full_name": "testorg/testrepo" }),
+        );
+
+        let result = automator
+            .automate("testorg", "testrepo", &event, "corr-001")
+            .await;
+
+        assert!(result.is_err());
+        assert!(github.created_tags().await.is_empty());
+        assert!(github.created_releases().await.is_empty());
+        assert!(github.deleted_branches().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn same_name_but_different_repo_ids_is_rejected_without_side_effects() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let event = event_with_repos(
+            serde_json::json!({ "full_name": "testorg/testrepo", "id": 111 }),
+            serde_json::json!({ "full_name": "testorg/testrepo", "id": 222 }),
+        );
+
+        let result = automator
+            .automate("testorg", "testrepo", &event, "corr-001")
+            .await;
+
+        assert!(result.is_err());
+        assert!(github.created_tags().await.is_empty());
+        assert!(github.created_releases().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn same_repo_payload_still_creates_tag_release_and_deletes_branch() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let event = event_with_repos(
+            serde_json::json!({ "full_name": "testorg/testrepo", "id": 111 }),
+            serde_json::json!({ "full_name": "TestOrg/TestRepo", "id": 111 }),
+        );
+
+        automator
+            .automate("testorg", "testrepo", &event, "corr-001")
+            .await
+            .expect("same-repo release PR must be automated");
+
+        assert_eq!(github.created_tags().await.len(), 1);
+        assert_eq!(github.created_releases().await.len(), 1);
+        assert_eq!(
+            github.deleted_branches().await,
+            vec!["release/v1.2.3".to_string()]
         );
     }
 }
