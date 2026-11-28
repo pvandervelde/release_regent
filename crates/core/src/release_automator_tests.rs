@@ -1984,6 +1984,316 @@ mod head_repo_identity {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Head-repository check: adversarial payload edge cases (#222)
+// ─────────────────────────────────────────────────────────────────────────────
+
+mod head_repo_adversarial {
+    use crate::release_automator::{
+        payload_release_pr_head_repo_rejection, release_pr_head_repo_rejection, HeadRepoRejection,
+    };
+    use serde_json::{json, Value};
+
+    fn repo_obj(name: &Value, id: Option<Value>) -> Value {
+        match id {
+            Some(id) => json!({ "full_name": name, "id": id }),
+            None => json!({ "full_name": name }),
+        }
+    }
+
+    fn payload(head: Value, base: Value) -> Value {
+        json!({ "pull_request": {
+            "head": { "ref": "release/v9.0.0", "repo": head },
+            "base": { "ref": "main", "repo": base },
+        }})
+    }
+
+    fn foreign(head: &str, base: &str) -> Result<(), HeadRepoRejection> {
+        Err(HeadRepoRejection::ForeignHeadRepository {
+            head: head.into(),
+            base: base.into(),
+        })
+    }
+
+    #[test]
+    fn payload_id_mismatch_reports_foreign_with_both_names() {
+        let p = payload(
+            repo_obj(&json!("acme/app"), Some(json!(1))),
+            repo_obj(&json!("acme/app"), Some(json!(2))),
+        );
+        assert_eq!(
+            payload_release_pr_head_repo_rejection(&p),
+            foreign("acme/app", "acme/app")
+        );
+    }
+
+    #[test]
+    fn payload_zero_id_reports_missing_info_not_foreign() {
+        let p = payload(
+            repo_obj(&json!("acme/app"), Some(json!(0))),
+            repo_obj(&json!("acme/app"), Some(json!(5))),
+        );
+        assert_eq!(
+            payload_release_pr_head_repo_rejection(&p),
+            Err(HeadRepoRejection::MissingRepositoryInfo)
+        );
+    }
+
+    #[test]
+    fn payload_one_sided_id_falls_back_to_names() {
+        let same_head_only = payload(
+            repo_obj(&json!("acme/app"), Some(json!(7))),
+            repo_obj(&json!("acme/app"), None),
+        );
+        let same_base_only = payload(
+            repo_obj(&json!("acme/app"), None),
+            repo_obj(&json!("acme/app"), Some(json!(7))),
+        );
+        assert_eq!(
+            payload_release_pr_head_repo_rejection(&same_head_only),
+            Ok(())
+        );
+        assert_eq!(
+            payload_release_pr_head_repo_rejection(&same_base_only),
+            Ok(())
+        );
+
+        let diff_head_only = payload(
+            repo_obj(&json!("evil/app"), Some(json!(7))),
+            repo_obj(&json!("acme/app"), None),
+        );
+        let diff_base_only = payload(
+            repo_obj(&json!("evil/app"), None),
+            repo_obj(&json!("acme/app"), Some(json!(7))),
+        );
+        assert_eq!(
+            payload_release_pr_head_repo_rejection(&diff_head_only),
+            foreign("evil/app", "acme/app")
+        );
+        assert_eq!(
+            payload_release_pr_head_repo_rejection(&diff_base_only),
+            foreign("evil/app", "acme/app")
+        );
+    }
+
+    #[test]
+    fn payload_one_sided_zero_id_is_rejected_as_malformed() {
+        let p = payload(
+            repo_obj(&json!("acme/app"), Some(json!(0))),
+            repo_obj(&json!("acme/app"), None),
+        );
+        assert_eq!(
+            payload_release_pr_head_repo_rejection(&p),
+            Err(HeadRepoRejection::MissingRepositoryInfo)
+        );
+    }
+
+    #[test]
+    fn payload_huge_ids_are_compared_exactly() {
+        let eq = payload(
+            repo_obj(&json!("acme/app"), Some(json!(u64::MAX))),
+            repo_obj(&json!("acme/app"), Some(json!(u64::MAX))),
+        );
+        let ne = payload(
+            repo_obj(&json!("acme/app"), Some(json!(u64::MAX))),
+            repo_obj(&json!("acme/app"), Some(json!(u64::MAX - 1))),
+        );
+        assert_eq!(payload_release_pr_head_repo_rejection(&eq), Ok(()));
+        assert_eq!(
+            payload_release_pr_head_repo_rejection(&ne),
+            foreign("acme/app", "acme/app")
+        );
+    }
+
+    #[test]
+    fn payload_non_u64_ids_never_let_a_name_mismatch_through() {
+        // String / float / negative / null / bool / array / overflowing ids are
+        // not usable as u64 ids; whatever the handling, a name mismatch must
+        // still be rejected.
+        let odd_ids = [
+            json!("111"),
+            json!(111.5),
+            json!(-1),
+            json!(null),
+            json!(true),
+            json!([111]),
+            json!(1.8446744073709552e19),
+        ];
+        for id in odd_ids {
+            let p = payload(
+                repo_obj(&json!("evil/app"), Some(id.clone())),
+                repo_obj(&json!("acme/app"), Some(json!(111))),
+            );
+            assert_eq!(
+                payload_release_pr_head_repo_rejection(&p),
+                foreign("evil/app", "acme/app"),
+                "id {id} must not bypass the name check"
+            );
+        }
+    }
+
+    #[test]
+    fn payload_name_comparison_is_ascii_case_insensitive_only() {
+        let ok = payload(
+            repo_obj(&json!("ACME/App"), None),
+            repo_obj(&json!("acme/app"), None),
+        );
+        assert_eq!(payload_release_pr_head_repo_rejection(&ok), Ok(()));
+
+        // Kelvin sign U+212A folds to ASCII k under Unicode case folding but
+        // must not be treated as equal to it.
+        let kelvin = payload(
+            repo_obj(&json!("acme/\u{212A}it"), None),
+            repo_obj(&json!("acme/kit"), None),
+        );
+        assert_eq!(
+            payload_release_pr_head_repo_rejection(&kelvin),
+            foreign("acme/\u{212A}it", "acme/kit")
+        );
+    }
+
+    #[test]
+    fn payload_whitespace_and_path_variants_are_not_equal() {
+        for head in ["acme/app ", " acme/app", "acme/app/", "acme//app", "acme"] {
+            let p = payload(
+                repo_obj(&json!(head), None),
+                repo_obj(&json!("acme/app"), None),
+            );
+            assert_eq!(
+                payload_release_pr_head_repo_rejection(&p),
+                foreign(head, "acme/app"),
+                "head `{head}`"
+            );
+        }
+    }
+
+    #[test]
+    fn payload_empty_or_non_string_names_are_missing_info() {
+        let cases = [
+            payload(
+                repo_obj(&json!(""), None),
+                repo_obj(&json!("acme/app"), None),
+            ),
+            payload(
+                repo_obj(&json!("acme/app"), None),
+                repo_obj(&json!(""), None),
+            ),
+            payload(
+                repo_obj(&json!(42), None),
+                repo_obj(&json!("acme/app"), None),
+            ),
+            payload(
+                repo_obj(&json!("acme/app"), None),
+                repo_obj(&json!(null), None),
+            ),
+            payload(json!({}), json!({ "full_name": "acme/app" })),
+            payload(json!("acme/app"), json!("acme/app")),
+            json!({ "pull_request": null }),
+            json!({ "pull_request": { "head": null, "base": null } }),
+        ];
+        for p in cases {
+            assert_eq!(
+                payload_release_pr_head_repo_rejection(&p),
+                Err(HeadRepoRejection::MissingRepositoryInfo),
+                "payload {p}"
+            );
+        }
+    }
+
+    #[test]
+    fn payload_both_names_empty_is_rejected_not_treated_as_equal() {
+        let p = payload(
+            repo_obj(&json!(""), Some(json!(1))),
+            repo_obj(&json!(""), Some(json!(1))),
+        );
+        assert_eq!(
+            payload_release_pr_head_repo_rejection(&p),
+            Err(HeadRepoRejection::MissingRepositoryInfo)
+        );
+    }
+
+    fn pr(head: (&str, u64), base: (&str, u64)) -> crate::traits::github_operations::PullRequest {
+        use crate::traits::github_operations::{
+            GitUser, PullRequest, PullRequestBranch, Repository,
+        };
+        let repo = |(full, id): (&str, u64)| Repository {
+            clone_url: String::new(),
+            default_branch: "main".into(),
+            description: None,
+            full_name: full.into(),
+            homepage: None,
+            id,
+            name: "app".into(),
+            owner: "acme".into(),
+            private: false,
+            ssh_url: String::new(),
+        };
+        let now = chrono::Utc::now();
+        PullRequest {
+            base: PullRequestBranch {
+                ref_name: "main".into(),
+                repo: repo(base),
+                sha: "b".into(),
+            },
+            body: None,
+            created_at: now,
+            draft: false,
+            head: PullRequestBranch {
+                ref_name: "release/v9.0.0".into(),
+                repo: repo(head),
+                sha: "h".into(),
+            },
+            merged_at: None,
+            number: 1,
+            state: "open".into(),
+            title: "t".into(),
+            updated_at: now,
+            user: GitUser {
+                name: "u".into(),
+                email: "u@x".into(),
+                login: Some("u".into()),
+            },
+        }
+    }
+
+    #[test]
+    fn pr_struct_zero_id_means_unknown_and_falls_back_to_names() {
+        // Zero on either or both sides is "unknown" on the struct path.
+        for (h, b) in [(0, 5), (5, 0), (0, 0)] {
+            assert_eq!(
+                release_pr_head_repo_rejection(&pr(("acme/app", h), ("acme/app", b))),
+                Ok(()),
+                "ids ({h},{b})"
+            );
+            assert_eq!(
+                release_pr_head_repo_rejection(&pr(("evil/app", h), ("acme/app", b))),
+                foreign("evil/app", "acme/app"),
+                "ids ({h},{b})"
+            );
+        }
+    }
+
+    #[test]
+    fn pr_struct_id_mismatch_with_case_different_names_is_rejected() {
+        assert_eq!(
+            release_pr_head_repo_rejection(&pr(("ACME/app", 1), ("acme/app", 2))),
+            foreign("ACME/app", "acme/app")
+        );
+    }
+
+    #[test]
+    fn pr_struct_empty_names_are_missing_info_regardless_of_ids() {
+        assert_eq!(
+            release_pr_head_repo_rejection(&pr(("", 1), ("", 1))),
+            Err(HeadRepoRejection::MissingRepositoryInfo)
+        );
+        assert_eq!(
+            release_pr_head_repo_rejection(&pr(("acme/app", 1), ("", 1))),
+            Err(HeadRepoRejection::MissingRepositoryInfo)
+        );
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // ReleaseAutomator::automate defence in depth: fork payloads (#222)
 //
 // Convention chosen: `automate` returns `Err(CoreError::InvalidInput)` (the
