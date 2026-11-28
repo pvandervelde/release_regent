@@ -2829,3 +2829,62 @@ async fn test_process_set_version_skips_override_scan_when_no_prior_release_tag(
         comments[0].1
     );
 }
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// !set-version fork-origin PR rejection (#222)
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+/// #222: a fork PR whose head ref matches `release/v*` is not a release PR, so
+/// `!set-version` on it must get the scope rejection and must not reach the
+/// orchestrator (no release PR created).
+#[tokio::test]
+async fn test_process_set_version_rejected_when_release_branch_pr_comes_from_fork() {
+    let mut fork_pr = make_release_pr(91, "abc123");
+    fork_pr.head.repo = stub_repo("attacker", "app");
+    let github = TestGitHub::new()
+        .with_tags(vec![make_semver_tag("v1.0.0")])
+        .await
+        .with_pr(fork_pr)
+        .await;
+
+    let processor = CommentCommandProcessor::new(default_config(true), &github);
+    let event = test_event(91, "!set-version 2.0.0", "open");
+    let result = processor.process(&event).await;
+
+    assert!(result.is_ok(), "expected Ok, got: {result:?}");
+    let comments = github.issue_comments().await;
+    assert_eq!(comments.len(), 1, "expected one scope rejection comment");
+    assert_eq!(comments[0].0, 91);
+    assert!(
+        comments[0].1.contains("release PR"),
+        "rejection comment should mention release PR, got: {}",
+        comments[0].1
+    );
+    assert!(
+        github.created_prs().await.is_empty(),
+        "orchestrator must not be called for a fork-origin PR"
+    );
+}
+
+/// #222: a release-pattern PR whose head repository is unknown (deleted fork,
+/// empty `full_name`) fails closed: `!set-version` is rejected.
+#[tokio::test]
+async fn test_process_set_version_rejected_when_release_branch_pr_has_unknown_head_repo() {
+    let mut pr = make_release_pr(92, "abc123");
+    pr.head.repo.full_name = String::new();
+    let github = TestGitHub::new()
+        .with_tags(vec![make_semver_tag("v1.0.0")])
+        .await
+        .with_pr(pr)
+        .await;
+
+    let processor = CommentCommandProcessor::new(default_config(true), &github);
+    let event = test_event(92, "!set-version 2.0.0", "open");
+    let result = processor.process(&event).await;
+
+    assert!(result.is_ok(), "expected Ok, got: {result:?}");
+    assert!(
+        github.created_prs().await.is_empty(),
+        "orchestrator must not be called when head repository is unknown"
+    );
+}

@@ -5869,3 +5869,146 @@ async fn test_merged_fork_pr_with_release_branch_does_not_run_release_automator(
         "fork PR must not take the release-tagging path, got: {result:?}"
     );
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Fork-origin release-pattern PRs are ignored by open-PR scans (#222)
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn make_fork_release_pr(number: u64, head_branch: &str) -> PullRequest {
+    let mut pr = make_open_pr_with_author(number, head_branch, "sha-fork", "attacker");
+    pr.head.repo.full_name = "attacker/app".into();
+    pr.head.repo.owner = "attacker".into();
+    pr
+}
+
+fn merged_feature_pr_event(event_id: &str) -> ProcessingEvent {
+    ProcessingEvent {
+        event_id: event_id.into(),
+        correlation_id: format!("corr-{event_id}"),
+        event_type: EventType::PullRequestMerged,
+        repository: test_repo(),
+        payload: serde_json::json!({
+            "pull_request": {
+                "number": 7,
+                "base": { "ref": "main" },
+                "merge_commit_sha": "b".repeat(40),
+                "head": { "sha": "b".repeat(40), "ref": "feat/something" }
+            }
+        }),
+        received_at: Utc::now(),
+        source: EventSourceKind::Webhook,
+        installation_id: 0,
+    }
+}
+
+/// A fork PR on `release/v9.0.0` returned by the "open release PR" search must
+/// not be reported as a queued release in a feature PR's status comment.
+#[tokio::test]
+async fn test_feature_pr_status_comment_ignores_fork_pr_as_queued_release() {
+    let fork_pr = make_fork_release_pr(98, "release/v9.0.0");
+    let github = TestGitHubForLib::new_empty().with_search_results(vec![fork_pr]);
+    let processor = ReleaseRegentProcessor::new(
+        github.clone(),
+        TestConfigForLib,
+        TestVersionCalcForLib::returning("1.3.0"),
+        SpyNotificationSender::new(),
+    );
+
+    let event = ProcessingEvent {
+        event_id: "f4-fork-queued".into(),
+        correlation_id: "corr-f4-fork-queued".into(),
+        event_type: EventType::PullRequestOpened,
+        repository: test_repo(),
+        payload: make_pr_activity_payload(42, "abc1234", "feat/my-feature", "dev"),
+        received_at: Utc::now(),
+        source: EventSourceKind::Webhook,
+        installation_id: 0,
+    };
+
+    processor
+        .handle_pull_request_activity(&event)
+        .await
+        .expect("handle_pull_request_activity should succeed");
+
+    let comments = github.issue_comments.lock().await;
+    assert_eq!(comments.len(), 1, "expected exactly one comment");
+    assert!(
+        !comments[0].1.contains("9.0.0"),
+        "fork PR must not be shown as a queued release; got: {}",
+        comments[0].1
+    );
+}
+
+/// After a merge, the batch refresh must not treat a fork PR on `release/v9.0.0`
+/// as the queued release when annotating other feature PR comments.
+#[tokio::test]
+async fn test_batch_refresh_ignores_fork_pr_as_queued_release() {
+    use crate::traits::github_operations::IssueComment;
+
+    let fork_pr = make_fork_release_pr(97, "release/v9.0.0");
+    let normal_pr = make_open_pr_with_author(31, "feat/real-feature", "sha-real", "alice");
+    let marker_comment = IssueComment {
+        id: 50,
+        body: format!("{}\nOld version", pr_status_commenter::PR_STATUS_MARKER),
+        user_login: None,
+    };
+
+    let github = TestGitHubForLib::new_empty()
+        .with_search_results(vec![fork_pr, normal_pr])
+        .with_stored_issue_comments(31, vec![marker_comment]);
+    let processor = ReleaseRegentProcessor::new(
+        github.clone(),
+        TestConfigForLib,
+        TestVersionCalcForLib::returning("0.2.0"),
+        SpyNotificationSender::new(),
+    );
+
+    let event = merged_feature_pr_event("f4-fork-batch");
+    MergedPullRequestHandler::handle_merged_pull_request(&processor, &event)
+        .await
+        .expect("handle_merged_pull_request should succeed");
+
+    let updates = github.update_comment_calls.lock().await;
+    let normal_update = updates
+        .iter()
+        .find(|(id, _)| *id == 50)
+        .expect("normal PR comment must be refreshed");
+    assert!(
+        !normal_update.1.contains("9.0.0"),
+        "fork PR must not be shown as a queued release; got: {}",
+        normal_update.1
+    );
+}
+
+/// After a merge, a fork PR whose head ref matches the release pattern is an
+/// ordinary PR and must be refreshed like any other feature PR.
+#[tokio::test]
+async fn test_batch_refresh_treats_fork_release_pattern_pr_as_regular_pr() {
+    use crate::traits::github_operations::IssueComment;
+
+    let fork_pr = make_fork_release_pr(97, "release/v9.0.0");
+    let marker_comment = IssueComment {
+        id: 77,
+        body: format!("{}\nOld version", pr_status_commenter::PR_STATUS_MARKER),
+        user_login: None,
+    };
+
+    let github = TestGitHubForLib::new_empty()
+        .with_search_results(vec![fork_pr])
+        .with_stored_issue_comments(97, vec![marker_comment]);
+    let processor = ReleaseRegentProcessor::new(
+        github.clone(),
+        TestConfigForLib,
+        TestVersionCalcForLib::returning("0.2.0"),
+        SpyNotificationSender::new(),
+    );
+
+    let event = merged_feature_pr_event("f4-fork-cand");
+    MergedPullRequestHandler::handle_merged_pull_request(&processor, &event)
+        .await
+        .expect("handle_merged_pull_request should succeed");
+
+    let updates = github.update_comment_calls.lock().await;
+    assert_eq!(updates.len(), 1, "fork PR must be refreshed as a regular PR");
+    assert_eq!(updates[0].0, 77);
+}
