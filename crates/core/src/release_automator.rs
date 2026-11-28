@@ -206,8 +206,10 @@ impl<'a, G: GitHubOperations + Send + Sync> ReleaseAutomator<'a, G> {
     ///
     /// # Errors
     ///
-    /// - [`CoreError::InvalidInput`] — branch name cannot be parsed as a
-    ///   semantic version, or the payload is missing required fields.
+    /// - [`CoreError::InvalidInput`] — the PR head repository is not the base
+    ///   repository (fork PR) or repository information is missing, the branch
+    ///   name cannot be parsed as a semantic version, or the payload is missing
+    ///   required fields.
     /// - [`CoreError::GitHub`] — a GitHub API call failed for a non-idempotent
     ///   reason.
     #[tracing::instrument(skip(self, event), fields(owner, repo, correlation_id))]
@@ -218,6 +220,27 @@ impl<'a, G: GitHubOperations + Send + Sync> ReleaseAutomator<'a, G> {
         event: &ProcessingEvent,
         correlation_id: &str,
     ) -> CoreResult<AutomatorResult> {
+        // Defence in depth (#222): the event classifier and the event loop
+        // already refuse fork PRs, but `automate` creates a tag and a release
+        // and deletes a branch, so it re-verifies that the PR head lives in the
+        // base repository before doing anything else. Fails closed on missing
+        // repository information.
+        //
+        // Deliberately NOT requiring `is_release_pr_branch` here: a merged
+        // release PR may legitimately be recognised through the title/body
+        // fallback in `extract_version_from_pr` (e.g. a renamed branch), and
+        // the repository-identity check is what guards against forged inputs.
+        if let Err(rejection) = payload_release_pr_head_repo_rejection(&event.payload) {
+            warn!(
+                owner,
+                repo,
+                reason = ?rejection,
+                correlation_id,
+                "Refusing to automate release: PR head is not in the base repository"
+            );
+            return Err(CoreError::invalid_input("payload", rejection.to_string()));
+        }
+
         let (branch, merge_sha, pr_body, pr_title) = extract_payload_fields(event)?;
         let version = extract_version_from_pr(
             &branch,
@@ -718,12 +741,37 @@ impl std::fmt::Display for HeadRepoRejection {
     }
 }
 
+/// Compare head and base repository identity.
+///
+/// Full names are always required and compared case-insensitively. Numeric
+/// repository ids (stable across renames and not reusable by another
+/// repository) are compared in addition when available:
+///
+/// - an id that is present but `0` is treated as malformed and rejected with
+///   [`HeadRepoRejection::MissingRepositoryInfo`];
+/// - when both ids are present and differ the PR is rejected with
+///   [`HeadRepoRejection::ForeignHeadRepository`], even if the names match
+///   (for example a recreated or renamed-over repository);
+/// - when either id is absent the comparison falls back to the full names only.
 fn compare_head_and_base_repo(
     head_full_name: Option<&str>,
     base_full_name: Option<&str>,
+    head_id: Option<u64>,
+    base_id: Option<u64>,
 ) -> Result<(), HeadRepoRejection> {
     match (head_full_name, base_full_name) {
         (Some(head), Some(base)) if !head.is_empty() && !base.is_empty() => {
+            if head_id == Some(0) || base_id == Some(0) {
+                return Err(HeadRepoRejection::MissingRepositoryInfo);
+            }
+            if let (Some(h), Some(b)) = (head_id, base_id) {
+                if h != b {
+                    return Err(HeadRepoRejection::ForeignHeadRepository {
+                        head: head.to_string(),
+                        base: base.to_string(),
+                    });
+                }
+            }
             // GitHub repository names are case-insensitive.
             if head.eq_ignore_ascii_case(base) {
                 Ok(())
@@ -750,6 +798,11 @@ fn compare_head_and_base_repo(
 /// (case-insensitive). Fails closed: empty/missing repository information is
 /// rejected.
 ///
+/// When both repositories carry a non-zero numeric `id` the ids are compared as
+/// well and must be equal (the full names must match in every case). An id of
+/// `0` is treated as "unknown" on this path (test doubles and some providers do
+/// not populate it) and falls back to the full-name comparison.
+///
 /// The `fork` flag of the head repository is deliberately **not** used on its
 /// own: a base repository that is itself a fork would then reject all of its
 /// own release PRs. The full-name comparison already rejects every
@@ -761,9 +814,12 @@ fn compare_head_and_base_repo(
 pub fn release_pr_head_repo_rejection(
     pr: &crate::traits::github_operations::PullRequest,
 ) -> Result<(), HeadRepoRejection> {
+    let known_id = |id: u64| (id != 0).then_some(id);
     compare_head_and_base_repo(
         Some(pr.head.repo.full_name.as_str()),
         Some(pr.base.repo.full_name.as_str()),
+        known_id(pr.head.repo.id),
+        known_id(pr.base.repo.id),
     )
 }
 
@@ -771,7 +827,10 @@ pub fn release_pr_head_repo_rejection(
 /// payload, using `pull_request.head.repo.full_name` and
 /// `pull_request.base.repo.full_name`.
 ///
-/// A `null` `head.repo` (deleted fork) is rejected (fails closed).
+/// A `null` `head.repo` (deleted fork) is rejected (fails closed). When both
+/// `head.repo.id` and `base.repo.id` are present they must be equal; an id of
+/// `0` is rejected as malformed; if either id is absent the check falls back to
+/// the full names alone.
 ///
 /// # Errors
 ///
@@ -786,6 +845,12 @@ pub fn payload_release_pr_head_repo_rejection(
         payload
             .pointer("/pull_request/base/repo/full_name")
             .and_then(serde_json::Value::as_str),
+        payload
+            .pointer("/pull_request/head/repo/id")
+            .and_then(serde_json::Value::as_u64),
+        payload
+            .pointer("/pull_request/base/repo/id")
+            .and_then(serde_json::Value::as_u64),
     )
 }
 
