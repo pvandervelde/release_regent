@@ -338,6 +338,21 @@ where
         let owner = &event.repository.owner;
         let repo = &event.repository.name;
 
+        // Defence in depth (#222): never act on a merged PR whose head is not
+        // in the base repository, before any configuration or GitHub call.
+        if let Err(rejection) =
+            release_automator::payload_release_pr_head_repo_rejection(&event.payload)
+        {
+            tracing::warn!(
+                owner = %owner,
+                repo = %repo,
+                reason = ?rejection,
+                correlation_id = %correlation_id,
+                "Refusing to handle ReleasePrMerged: PR head is not in the base repository"
+            );
+            return Err(CoreError::invalid_input("payload", rejection.to_string()));
+        }
+
         let repo_config = self
             .configuration_provider
             .get_merged_config(
@@ -575,12 +590,12 @@ where
                     ) {
                         Ok(()) => true,
                         Err(rejection) => {
-                            tracing::warn!(
+                            tracing::info!(
                                 owner = %owner,
                                 repo = %repo,
                                 pr = pr_number,
                                 head_ref = %pr_head_branch,
-                                reason = %rejection,
+                                reason = ?rejection,
                                 "Ignoring release branch pattern match: PR head is not in the \
                                  base repository; treating as a feature PR"
                             );
@@ -1208,7 +1223,7 @@ where
                         owner = %owner,
                         repo = %repo,
                         head_ref = %merged_pr_head_ref,
-                        reason = %rejection,
+                        reason = ?rejection,
                         correlation_id = %correlation_id,
                         "Ignoring release branch pattern match: PR head is not in the base \
                          repository; handling as a regular merged PR"
