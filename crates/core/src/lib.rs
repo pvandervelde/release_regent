@@ -227,6 +227,13 @@ pub use github_version_calculator::GitHubVersionCalculator;
 pub use manifest::{ManifestFileConfig, ManifestFormat};
 pub use traits::{ConfigurationProvider, GitHubOperations, GitOperations, VersionCalculator};
 
+/// Constant error text for payloads rejected by the head-repository (fork) guard.
+///
+/// Repository names from the payload are attacker-controlled, so they are kept
+/// out of the error text and only appear in the structured log.
+pub(crate) const FORK_PAYLOAD_REJECTED: &str =
+    "pull request head repository is not the base repository";
+
 // ─────────────────────────────────────────────────────────────────────────────
 // MergedPullRequestHandler — event handler trait
 // ─────────────────────────────────────────────────────────────────────────────
@@ -350,7 +357,7 @@ where
                 correlation_id = %correlation_id,
                 "Refusing to handle ReleasePrMerged: PR head is not in the base repository"
             );
-            return Err(CoreError::invalid_input("payload", rejection.to_string()));
+            return Err(CoreError::invalid_input("payload", FORK_PAYLOAD_REJECTED));
         }
 
         let repo_config = self

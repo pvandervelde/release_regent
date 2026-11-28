@@ -131,7 +131,7 @@ Pull request payloads must include `pull_request.head.repo.full_name` and
 `pull_request.base.repo.full_name` (GitHub sends both). Release Regent only acts on release
 pull requests whose head branch is in the base repository, so a payload where these are
 missing, empty, or different is ignored (or rejected for `release_pr_merged`). If you also
-supply `head.repo.id` and `base.repo.id`, they must be equal and non-zero. Hand-written event
+supply `head.repo.id` and `base.repo.id`, they must be equal positive integers. Hand-written event
 files must set both names to the same value, for example `owner/repo`. See
 [Release branch ownership](../explanation/release-branch-ownership.md).
 

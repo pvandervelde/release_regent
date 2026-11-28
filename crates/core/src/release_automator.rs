@@ -238,7 +238,10 @@ impl<'a, G: GitHubOperations + Send + Sync> ReleaseAutomator<'a, G> {
                 correlation_id,
                 "Refusing to automate release: PR head is not in the base repository"
             );
-            return Err(CoreError::invalid_input("payload", rejection.to_string()));
+            return Err(CoreError::invalid_input(
+                "payload",
+                crate::FORK_PAYLOAD_REJECTED,
+            ));
         }
 
         let (branch, merge_sha, pr_body, pr_title) = extract_payload_fields(event)?;
@@ -801,7 +804,8 @@ fn compare_head_and_base_repo(
 /// When both repositories carry a non-zero numeric `id` the ids are compared as
 /// well and must be equal (the full names must match in every case). An id of
 /// `0` is treated as "unknown" on this path (test doubles and some providers do
-/// not populate it) and falls back to the full-name comparison.
+/// not populate it) and falls back to the full-name comparison. The payload
+/// path ([`payload_release_pr_head_repo_rejection`]) instead rejects `0`.
 ///
 /// The `fork` flag of the head repository is deliberately **not** used on its
 /// own: a base repository that is itself a fork would then reject all of its
@@ -828,9 +832,15 @@ pub fn release_pr_head_repo_rejection(
 /// `pull_request.base.repo.full_name`.
 ///
 /// A `null` `head.repo` (deleted fork) is rejected (fails closed). When both
-/// `head.repo.id` and `base.repo.id` are present they must be equal; an id of
-/// `0` is rejected as malformed; if either id is absent the check falls back to
-/// the full names alone.
+/// `head.repo.id` and `base.repo.id` are present they must be equal. An `id`
+/// key that is present but is not a positive `u64` (a string, float, negative
+/// number, `null`, bool, array, object, or `0`) is rejected as
+/// [`HeadRepoRejection::MissingRepositoryInfo`] (malformed). Only a truly
+/// absent `id` key falls back to the full names alone.
+///
+/// Unlike the struct path ([`release_pr_head_repo_rejection`]), where an id of
+/// `0` means "unknown" because test doubles do not populate it, this payload
+/// path rejects `0` as malformed: real webhook payloads never carry it.
 ///
 /// # Errors
 ///
@@ -838,6 +848,16 @@ pub fn release_pr_head_repo_rejection(
 pub fn payload_release_pr_head_repo_rejection(
     payload: &serde_json::Value,
 ) -> Result<(), HeadRepoRejection> {
+    // `None` = key absent (fall back to names); `Some(Err)` = present but not a u64.
+    let repo_id = |pointer: &str| -> Result<Option<u64>, HeadRepoRejection> {
+        payload.pointer(pointer).map_or(Ok(None), |v| {
+            v.as_u64()
+                .map(Some)
+                .ok_or(HeadRepoRejection::MissingRepositoryInfo)
+        })
+    };
+    let head_id = repo_id("/pull_request/head/repo/id")?;
+    let base_id = repo_id("/pull_request/base/repo/id")?;
     compare_head_and_base_repo(
         payload
             .pointer("/pull_request/head/repo/full_name")
@@ -845,12 +865,8 @@ pub fn payload_release_pr_head_repo_rejection(
         payload
             .pointer("/pull_request/base/repo/full_name")
             .and_then(serde_json::Value::as_str),
-        payload
-            .pointer("/pull_request/head/repo/id")
-            .and_then(serde_json::Value::as_u64),
-        payload
-            .pointer("/pull_request/base/repo/id")
-            .and_then(serde_json::Value::as_u64),
+        head_id,
+        base_id,
     )
 }
 

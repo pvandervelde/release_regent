@@ -83,7 +83,7 @@ A pull request is only treated as a release PR when its head branch lives in the
 repository**, that is, when `pull_request.head.repo.full_name` equals
 `pull_request.base.repo.full_name` (compared case-insensitively). When the payload also
 carries `head.repo.id` and `base.repo.id`, the numeric ids must be equal as well (an id of `0`
-is rejected as malformed), which also covers a repository that was deleted and recreated
+or any non-integer id is rejected as malformed), which also covers a repository that was deleted and recreated
 under the same name. If either id is absent the comparison uses the full names alone. This
 guarantee applies
 everywhere Release Regent recognises a release PR:

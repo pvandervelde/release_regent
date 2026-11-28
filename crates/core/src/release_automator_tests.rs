@@ -2105,10 +2105,10 @@ mod head_repo_adversarial {
     }
 
     #[test]
-    fn payload_non_u64_ids_never_let_a_name_mismatch_through() {
+    fn payload_present_but_non_u64_id_is_rejected_as_malformed() {
         // String / float / negative / null / bool / array / overflowing ids are
-        // not usable as u64 ids; whatever the handling, a name mismatch must
-        // still be rejected.
+        // present but not usable as u64 ids: reject as malformed on either
+        // side, regardless of whether the names match.
         let odd_ids = [
             json!("111"),
             json!(111.5),
@@ -2116,18 +2116,31 @@ mod head_repo_adversarial {
             json!(null),
             json!(true),
             json!([111]),
+            json!({}),
             json!(1.8446744073709552e19),
         ];
         for id in odd_ids {
-            let p = payload(
-                repo_obj(&json!("evil/app"), Some(id.clone())),
-                repo_obj(&json!("acme/app"), Some(json!(111))),
-            );
-            assert_eq!(
-                payload_release_pr_head_repo_rejection(&p),
-                foreign("evil/app", "acme/app"),
-                "id {id} must not bypass the name check"
-            );
+            for (head_name, base_name) in [("acme/app", "acme/app"), ("evil/app", "acme/app")] {
+                let bad_head = payload(
+                    repo_obj(&json!(head_name), Some(id.clone())),
+                    repo_obj(&json!(base_name), Some(json!(111))),
+                );
+                let bad_base = payload(
+                    repo_obj(&json!(head_name), Some(json!(111))),
+                    repo_obj(&json!(base_name), Some(id.clone())),
+                );
+                let bad_head_no_base_id = payload(
+                    repo_obj(&json!(head_name), Some(id.clone())),
+                    repo_obj(&json!(base_name), None),
+                );
+                for p in [bad_head, bad_base, bad_head_no_base_id] {
+                    assert_eq!(
+                        payload_release_pr_head_repo_rejection(&p),
+                        Err(HeadRepoRejection::MissingRepositoryInfo),
+                        "id {id} must be rejected as malformed: {p}"
+                    );
+                }
+            }
         }
     }
 
