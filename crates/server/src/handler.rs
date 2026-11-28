@@ -288,7 +288,7 @@ fn classify_pull_request_event(
         {
             warn!(
                 head_ref,
-                reason = %rejection,
+                reason = ?rejection,
                 "Ignoring release branch pattern match: PR head is not in the base repository; \
                  classifying as PullRequestMerged"
             );

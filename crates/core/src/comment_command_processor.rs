@@ -455,7 +455,7 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
             warn!(
                 pr_number,
                 head_branch = %pr.head.ref_name,
-                reason = %reason,
+                reason = ?reason,
                 correlation_id,
                 "!set-version: ignoring release branch pattern match: PR head is not in the base repository"
             );

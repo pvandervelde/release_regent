@@ -567,10 +567,10 @@ impl<'a, G: GitHubOperations> ReleaseOrchestrator<'a, G> {
                     Ok(()) => true,
                     Err(reason) => {
                         if self.parse_version_from_branch(&pr.head.ref_name).is_some() {
-                            warn!(
+                            info!(
                                 pr_number = pr.number,
                                 head_ref = %pr.head.ref_name,
-                                reason = %reason,
+                                reason = ?reason,
                                 "Ignoring release branch pattern match: PR head is not in the base repository"
                             );
                         }
