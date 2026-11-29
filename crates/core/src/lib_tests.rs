@@ -4785,7 +4785,7 @@ async fn test_release_pr_opened_creates_status_comment_with_release_version() {
         correlation_id: "corr-f4-d".into(),
         event_type: EventType::PullRequestOpened,
         repository: test_repo(),
-        payload: make_pr_activity_payload(55, "deadbeef", "release/v1.5.0", "release-bot"),
+        payload: make_pr_activity_payload(55, "deadbeef", "release/v1.5.0", "release-regent[bot]"),
         received_at: Utc::now(),
         source: EventSourceKind::Webhook,
         installation_id: 0,
@@ -6533,4 +6533,364 @@ async fn test_merged_pull_request_route_foreign_authored_release_pr_publishes_no
     let _ = processor.handle_merged_pull_request(&event).await;
 
     assert_nothing_published(&github).await;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Release-PR classification requires the App bot author (#223)
+//
+// Every place that decides "is this a release PR?" (status comment, queued
+// release annotation, merged-PR routing, batch refresh) must require the bot
+// author in addition to the branch pattern and the same-repository head, fail
+// closed when the bot login cannot be resolved, and resolve it at most once per
+// classification.
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn opened_pr_event(event_id: &str, payload: serde_json::Value) -> ProcessingEvent {
+    ProcessingEvent {
+        event_id: event_id.into(),
+        correlation_id: format!("corr-{event_id}"),
+        event_type: EventType::PullRequestOpened,
+        repository: test_repo(),
+        payload,
+        received_at: Utc::now(),
+        source: EventSourceKind::Webhook,
+        installation_id: 0,
+    }
+}
+
+fn processor_with_calc(
+    github: &TestGitHubForLib,
+    next: &str,
+) -> ReleaseRegentProcessor<TestGitHubForLib, TestConfigForLib, TestVersionCalcForLib> {
+    ReleaseRegentProcessor::new(
+        github.clone(),
+        TestConfigForLib,
+        TestVersionCalcForLib::returning(next),
+        SpyNotificationSender::new(),
+    )
+}
+
+/// A human-authored PR on `release/v1.5.0` (same repository) is a feature PR
+/// and must get the projected-version comment, not the release-PR comment.
+#[tokio::test]
+async fn test_human_authored_release_branch_pr_is_treated_as_feature_pr_in_status_comment() {
+    let github = TestGitHubForLib::new_empty();
+    let processor = processor_with_calc(&github, "2.0.0");
+    let event = opened_pr_event(
+        "a223-human",
+        make_pr_activity_payload(56, "deadbeef", "release/v1.5.0", "mallory"),
+    );
+
+    processor
+        .handle_pull_request_activity(&event)
+        .await
+        .expect("handle_pull_request_activity should succeed");
+
+    let comments = github.issue_comments.lock().await;
+    assert_eq!(comments.len(), 1);
+    assert!(
+        !comments[0].1.contains("1.5.0"),
+        "human PR must not be rendered as release PR 1.5.0; got: {}",
+        comments[0].1
+    );
+}
+
+/// The bot-authored PR on the release branch still gets the release comment.
+#[tokio::test]
+async fn test_bot_authored_release_branch_pr_gets_release_status_comment() {
+    let github = TestGitHubForLib::new_empty();
+    let processor = processor_with_calc(&github, "2.0.0");
+    let event = opened_pr_event(
+        "a223-bot",
+        make_pr_activity_payload(55, "deadbeef", "release/v1.5.0", "release-regent[bot]"),
+    );
+
+    processor
+        .handle_pull_request_activity(&event)
+        .await
+        .expect("handle_pull_request_activity should succeed");
+
+    let comments = github.issue_comments.lock().await;
+    assert_eq!(comments.len(), 1);
+    assert!(
+        comments[0].1.contains("1.5.0"),
+        "bot PR must be rendered as release PR 1.5.0; got: {}",
+        comments[0].1
+    );
+}
+
+/// The lookup honours the App's actual bot login, not a hard-coded one.
+#[tokio::test]
+async fn test_status_comment_classification_uses_looked_up_bot_login() {
+    let github = TestGitHubForLib::new_empty().with_bot_login("my-regent[bot]");
+    let processor = processor_with_calc(&github, "2.0.0");
+    let event = opened_pr_event(
+        "a223-custom",
+        make_pr_activity_payload(57, "deadbeef", "release/v1.5.0", "my-regent[bot]"),
+    );
+
+    processor
+        .handle_pull_request_activity(&event)
+        .await
+        .expect("handle_pull_request_activity should succeed");
+
+    let comments = github.issue_comments.lock().await;
+    assert!(comments[0].1.contains("1.5.0"), "got: {}", comments[0].1);
+}
+
+/// A lookup failure must fail closed: no comment is posted and the error
+/// propagates so the event can be retried.
+#[tokio::test]
+async fn test_status_comment_fails_closed_when_bot_login_lookup_fails_for_release_branch() {
+    let github = TestGitHubForLib::new_empty().with_bot_login_error();
+    let processor = processor_with_calc(&github, "2.0.0");
+    let event = opened_pr_event(
+        "a223-lookup-err",
+        make_pr_activity_payload(55, "deadbeef", "release/v1.5.0", "release-regent[bot]"),
+    );
+
+    let result = processor.handle_pull_request_activity(&event).await;
+
+    assert!(result.is_err(), "lookup failure must propagate");
+    assert!(github.issue_comments.lock().await.is_empty());
+}
+
+/// A same-repository release-pattern PR by a human returned by the queued
+/// release search must not be reported as a queued release.
+#[tokio::test]
+async fn test_feature_pr_status_comment_ignores_human_authored_release_pr_as_queued_release() {
+    let human_pr = make_open_pr_with_author(96, "release/v9.0.0", "sha-human", "mallory");
+    let github = TestGitHubForLib::new_empty().with_search_results(vec![human_pr]);
+    let processor = processor_with_calc(&github, "1.3.0");
+    let event = opened_pr_event(
+        "a223-queued-human",
+        make_pr_activity_payload(42, "abc1234", "feat/my-feature", "dev"),
+    );
+
+    processor
+        .handle_pull_request_activity(&event)
+        .await
+        .expect("handle_pull_request_activity should succeed");
+
+    let comments = github.issue_comments.lock().await;
+    assert!(
+        !comments[0].1.contains("9.0.0"),
+        "human PR must not be shown as a queued release; got: {}",
+        comments[0].1
+    );
+}
+
+/// Several candidates resolve the bot login exactly once, and a feature PR
+/// event with no release-pattern candidates does not look it up at all.
+#[tokio::test]
+async fn test_feature_pr_status_comment_resolves_bot_login_once_for_queued_search() {
+    let prs = vec![
+        make_open_pr_with_author(90, "release/v8.0.0", "s1", "release-regent[bot]"),
+        make_open_pr_with_author(91, "release/v9.0.0", "s2", "release-regent[bot]"),
+        make_open_pr_with_author(92, "release/v7.0.0", "s3", "mallory"),
+    ];
+    let github = TestGitHubForLib::new_empty().with_search_results(prs);
+    let processor = processor_with_calc(&github, "1.3.0");
+    let event = opened_pr_event(
+        "a223-once",
+        make_pr_activity_payload(42, "abc1234", "feat/my-feature", "dev"),
+    );
+
+    processor
+        .handle_pull_request_activity(&event)
+        .await
+        .expect("handle_pull_request_activity should succeed");
+
+    assert_eq!(github.bot_login_calls().await, 1);
+    let comments = github.issue_comments.lock().await;
+    assert!(comments[0].1.contains("9.0.0"), "got: {}", comments[0].1);
+    drop(comments);
+
+    let github = TestGitHubForLib::new_empty()
+        .with_search_results(vec![make_open_pr_with_author(1, "feat/x", "s", "bob")]);
+    let processor = processor_with_calc(&github, "1.3.0");
+    let event = opened_pr_event(
+        "a223-none",
+        make_pr_activity_payload(42, "abc1234", "feat/my-feature", "dev"),
+    );
+    processor
+        .handle_pull_request_activity(&event)
+        .await
+        .expect("handle_pull_request_activity should succeed");
+    assert_eq!(github.bot_login_calls().await, 0);
+}
+
+fn merged_release_branch_event(author: &str) -> ProcessingEvent {
+    ProcessingEvent {
+        event_id: "a223-merged".into(),
+        correlation_id: "corr-a223-merged".into(),
+        event_type: EventType::PullRequestMerged,
+        repository: RepositoryInfo {
+            owner: "acme".into(),
+            name: "app".into(),
+            default_branch: "main".into(),
+        },
+        payload: serde_json::json!({
+            "pull_request": {
+                "head": { "ref": "release/v1.0.0", "sha": "c".repeat(40), "repo": { "full_name": "acme/app" } },
+                "user": { "login": author },
+                "base": { "ref": "main", "repo": { "full_name": "acme/app" } },
+                "number": 101,
+                "merge_commit_sha": "d".repeat(40)
+            }
+        }),
+        received_at: Utc::now(),
+        source: EventSourceKind::Webhook,
+        installation_id: 0,
+    }
+}
+
+/// A merged human PR from `release/v1.0.0` in the same repository must not be
+/// routed to the release (tagging) path; it is handled as a regular merged PR.
+#[tokio::test]
+async fn test_merged_human_authored_release_branch_pr_does_not_take_release_path() {
+    let github = TestGitHubForLib::new_empty();
+    let processor = processor_with_calc(&github, "1.1.0");
+
+    let result = processor
+        .handle_merged_pull_request(&merged_release_branch_event("mallory"))
+        .await;
+
+    assert!(
+        !matches!(
+            result,
+            Ok(release_orchestrator::OrchestratorResult::TaggedRelease)
+        ),
+        "human PR must not take the release-tagging path, got: {result:?}"
+    );
+    let log = github.call_log().await;
+    assert!(!log.contains(&"create_tag"), "{log:?}");
+    assert!(!log.contains(&"create_release"), "{log:?}");
+    assert!(github.delete_branch_calls().await.is_empty());
+}
+
+/// The merged-PR route fails closed when the bot login cannot be resolved.
+#[tokio::test]
+async fn test_merged_release_branch_pr_fails_closed_when_bot_login_lookup_fails() {
+    let github = TestGitHubForLib::new_empty().with_bot_login_error();
+    let processor = processor_with_calc(&github, "1.1.0");
+
+    let result = processor
+        .handle_merged_pull_request(&merged_release_branch_event("release-regent[bot]"))
+        .await;
+
+    assert!(result.is_err(), "lookup failure must propagate: {result:?}");
+    let log = github.call_log().await;
+    assert!(!log.contains(&"create_tag"), "{log:?}");
+}
+
+/// A bot-authored merged release PR is still routed to the release path.
+#[tokio::test]
+async fn test_merged_bot_authored_release_branch_pr_takes_release_path() {
+    let github = TestGitHubForLib::new_empty();
+    let processor = processor_with_calc(&github, "1.1.0");
+
+    let result = processor
+        .handle_merged_pull_request(&merged_release_branch_event("release-regent[bot]"))
+        .await;
+
+    assert!(
+        matches!(
+            result,
+            Ok(release_orchestrator::OrchestratorResult::TaggedRelease)
+        ),
+        "bot PR must take the release path, got: {result:?}"
+    );
+}
+
+/// Batch refresh: a human-authored `release/v9.0.0` PR is not the queued
+/// release and is refreshed like a regular feature PR.
+#[tokio::test]
+async fn test_batch_refresh_treats_human_authored_release_pattern_pr_as_regular_pr() {
+    use crate::traits::github_operations::IssueComment;
+
+    let human_pr = make_open_pr_with_author(95, "release/v9.0.0", "sha-h", "mallory");
+    let normal_pr = make_open_pr_with_author(31, "feat/real-feature", "sha-real", "alice");
+    let marker = |id| IssueComment {
+        id,
+        body: format!("{}\nOld version", pr_status_commenter::PR_STATUS_MARKER),
+        user_login: None,
+    };
+    let github = TestGitHubForLib::new_empty()
+        .with_search_results(vec![human_pr, normal_pr])
+        .with_stored_issue_comments(95, vec![marker(70)])
+        .with_stored_issue_comments(31, vec![marker(71)]);
+    let processor = processor_with_calc(&github, "0.2.0");
+
+    MergedPullRequestHandler::handle_merged_pull_request(
+        &processor,
+        &merged_feature_pr_event("a223-batch-human"),
+    )
+    .await
+    .expect("handle_merged_pull_request should succeed");
+
+    let updates = github.update_comment_calls.lock().await;
+    assert!(
+        updates.iter().any(|(id, _)| *id == 70),
+        "human PR must be refreshed as a regular PR: {updates:?}"
+    );
+    let normal = updates.iter().find(|(id, _)| *id == 71).expect("refreshed");
+    assert!(
+        !normal.1.contains("9.0.0"),
+        "human PR must not be queued release; got: {}",
+        normal.1
+    );
+    drop(updates);
+    assert_eq!(github.bot_login_calls().await, 1);
+}
+
+/// Batch refresh: a bot-authored release PR is excluded from candidates and
+/// annotates the others; a lookup failure skips the refresh (fail closed, no
+/// comment updated).
+#[tokio::test]
+async fn test_batch_refresh_bot_release_pr_is_queued_and_lookup_failure_skips_refresh() {
+    use crate::traits::github_operations::IssueComment;
+
+    let marker = |id| IssueComment {
+        id,
+        body: format!("{}\nOld version", pr_status_commenter::PR_STATUS_MARKER),
+        user_login: None,
+    };
+    let prs = || {
+        vec![
+            make_open_pr_with_author(95, "release/v9.0.0", "sha-b", "release-regent[bot]"),
+            make_open_pr_with_author(31, "feat/real-feature", "sha-real", "alice"),
+        ]
+    };
+
+    let github = TestGitHubForLib::new_empty()
+        .with_search_results(prs())
+        .with_stored_issue_comments(95, vec![marker(70)])
+        .with_stored_issue_comments(31, vec![marker(71)]);
+    let processor = processor_with_calc(&github, "0.2.0");
+    MergedPullRequestHandler::handle_merged_pull_request(
+        &processor,
+        &merged_feature_pr_event("a223-batch-bot"),
+    )
+    .await
+    .expect("handle_merged_pull_request should succeed");
+    {
+        let updates = github.update_comment_calls.lock().await;
+        assert!(!updates.iter().any(|(id, _)| *id == 70));
+        let normal = updates.iter().find(|(id, _)| *id == 71).expect("refreshed");
+        assert!(normal.1.contains("9.0.0"), "got: {}", normal.1);
+    }
+
+    let github = TestGitHubForLib::new_empty()
+        .with_bot_login_error()
+        .with_search_results(prs())
+        .with_stored_issue_comments(31, vec![marker(71)]);
+    let processor = processor_with_calc(&github, "0.2.0");
+    MergedPullRequestHandler::handle_merged_pull_request(
+        &processor,
+        &merged_feature_pr_event("a223-batch-err"),
+    )
+    .await
+    .expect("refresh failures are logged, not propagated");
+    assert!(github.update_comment_calls.lock().await.is_empty());
 }
