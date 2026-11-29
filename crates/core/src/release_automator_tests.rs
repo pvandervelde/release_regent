@@ -2996,6 +2996,136 @@ mod author_rejection {
                 let _ = payload_release_pr_author_rejection(&payload_by(json!(s.clone())), &e);
                 let _ = release_pr_author_rejection(&pr_by(Some(&s)), &e);
             }
+
+            #[test]
+            fn non_string_login_types_fail_closed(
+                value in prop_oneof![
+                    Just(json!(null)),
+                    any::<bool>().prop_map(|b| json!(b)),
+                    any::<i64>().prop_map(|n| json!(n)),
+                    any::<f64>().prop_map(|n| json!(n)),
+                    proptest::collection::vec(any::<i64>(), 0..3).prop_map(|v| json!(v)),
+                    Just(json!([BOT])),
+                    Just(json!({ "login": BOT })),
+                ],
+                expected in ".{0,30}"
+            ) {
+                prop_assert_eq!(
+                    payload_release_pr_author_rejection(&payload_by(value), &expected),
+                    Err(AuthorRejection::MissingAuthorInfo)
+                );
+                prop_assert_eq!(
+                    payload_release_pr_author_rejection(&payload_by(json!(BOT)), ""),
+                    Err(AuthorRejection::MissingAuthorInfo)
+                );
+            }
+
+            #[test]
+            fn odd_payload_shapes_never_panic_and_fail_closed(
+                shape in prop_oneof![
+                    Just(json!(null)),
+                    Just(json!([])),
+                    Just(json!("release-regent[bot]")),
+                    Just(json!({})),
+                    Just(json!({ "pull_request": null })),
+                    Just(json!({ "pull_request": [] })),
+                    Just(json!({ "pull_request": { "user": null } })),
+                    Just(json!({ "pull_request": { "user": "release-regent[bot]" } })),
+                    Just(json!({ "pull_request": { "user": {} } })),
+                    Just(json!({ "pull_request": { "user": [] } })),
+                    Just(json!({ "pull_request": { "User": { "login": "release-regent[bot]" } } })),
+                    Just(json!({ "pull_request": { "user": { "Login": "release-regent[bot]" } } })),
+                    Just(json!({
+                        "sender": { "login": "release-regent[bot]" },
+                        "pull_request": { "merged_by": { "login": "release-regent[bot]" } }
+                    })),
+                ],
+                expected in ".{0,30}"
+            ) {
+                prop_assert_eq!(
+                    payload_release_pr_author_rejection(&shape, &expected),
+                    Err(AuthorRejection::MissingAuthorInfo)
+                );
+                prop_assert_eq!(
+                    payload_release_pr_author_rejection(&shape, BOT),
+                    Err(AuthorRejection::MissingAuthorInfo)
+                );
+            }
+
+            #[test]
+            fn non_ascii_lookalikes_never_match_the_bot(
+                // Substitute one ASCII character of the bot login with a Unicode
+                // character that folds to / resembles it.
+                idx in 0usize..BOT.len(),
+                repl in prop_oneof![
+                    Just('\u{212A}'), // KELVIN SIGN (lowercases to 'k')
+                    Just('\u{017F}'), // LATIN SMALL LETTER LONG S
+                    Just('\u{0131}'), // dotless i
+                    Just('\u{0430}'), // Cyrillic a
+                    Just('\u{0435}'), // Cyrillic e
+                    Just('\u{FF4F}'), // fullwidth o
+                    Just('\u{200B}'), // zero width space
+                    Just('\u{FF3B}'), // fullwidth [
+                ]
+            ) {
+                let mut chars: Vec<char> = BOT.chars().collect();
+                chars[idx] = repl;
+                let spoof: String = chars.into_iter().collect();
+                prop_assume!(spoof != BOT);
+                prop_assert!(
+                    payload_release_pr_author_rejection(&payload_by(json!(spoof.clone())), BOT)
+                        .is_err(),
+                    "{spoof:?} must not match"
+                );
+                prop_assert!(release_pr_author_rejection(&pr_by(Some(&spoof)), BOT).is_err());
+            }
+
+            #[test]
+            fn bot_suffix_variants_are_exact(
+                slug in "[a-z][a-z0-9-]{0,20}",
+                suffix in prop_oneof![
+                    Just(""), Just("[bot]"), Just("[BOT]"), Just("[bot"), Just("bot]"),
+                    Just("[bot]]"), Just("[[bot]"), Just(" [bot]"), Just("[ bot]"),
+                    Just("(bot)"), Just("-bot"), Just("\u{FF3B}bot]"),
+                ]
+            ) {
+                let actual = format!("{slug}{suffix}");
+                let expected = format!("{slug}[bot]");
+                let accepted = payload_release_pr_author_rejection(
+                    &payload_by(json!(actual)), &expected
+                ).is_ok();
+                prop_assert_eq!(accepted, suffix.eq_ignore_ascii_case("[bot]"));
+            }
+
+            #[test]
+            fn very_long_logins_never_panic_and_fail_closed(
+                n in 1usize..200_000,
+                ch in prop_oneof![Just('a'), Just('\u{1F600}'), Just('\u{0301}')]
+            ) {
+                let long: String = std::iter::repeat(ch).take(n).collect();
+                prop_assert!(
+                    payload_release_pr_author_rejection(&payload_by(json!(long.clone())), BOT)
+                        .is_err()
+                );
+                // The same long string on both sides is a legitimate exact match.
+                if ch == 'a' {
+                    prop_assert!(
+                        payload_release_pr_author_rejection(&payload_by(json!(long.clone())), &long)
+                            .is_ok()
+                    );
+                }
+                let _ = release_pr_author_rejection(&pr_by(Some(&long)), BOT);
+            }
+
+            #[test]
+            fn arbitrary_bytes_lossy_logins_never_panic(
+                bytes in proptest::collection::vec(any::<u8>(), 0..256),
+                e in ".{0,20}"
+            ) {
+                let s = String::from_utf8_lossy(&bytes).into_owned();
+                let _ = payload_release_pr_author_rejection(&payload_by(json!(s.clone())), &e);
+                let _ = release_pr_author_rejection(&pr_by(Some(&s)), &e);
+            }
         }
     }
 }
