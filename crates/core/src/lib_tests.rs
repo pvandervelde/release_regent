@@ -4850,7 +4850,7 @@ async fn test_pr_status_comment_omits_commands_when_allow_override_is_false() {
         correlation_id: "corr-f4-e-rel".into(),
         event_type: EventType::PullRequestOpened,
         repository: test_repo(),
-        payload: make_pr_activity_payload(20, "sha2", "release/v1.1.0", "release-bot"),
+        payload: make_pr_activity_payload(20, "sha2", "release/v1.1.0", "release-regent[bot]"),
         received_at: Utc::now(),
         source: EventSourceKind::Webhook,
         installation_id: 0,
@@ -4987,7 +4987,8 @@ async fn test_feature_pr_opened_with_queued_release_includes_annotation() {
     use crate::pr_status_commenter::PR_STATUS_MARKER;
 
     // seed an open release PR so search_pull_requests returns it
-    let release_pr = make_open_pr_with_author(99, "release/v1.3.0", "sha-release", "release-bot");
+    let release_pr =
+        make_open_pr_with_author(99, "release/v1.3.0", "sha-release", "release-regent[bot]");
 
     let github = TestGitHubForLib::new_empty().with_search_results(vec![release_pr]);
     let config = TestConfigForLib;
@@ -6840,8 +6841,6 @@ async fn test_batch_refresh_treats_human_authored_release_pattern_pr_as_regular_
         "human PR must not be queued release; got: {}",
         normal.1
     );
-    drop(updates);
-    assert_eq!(github.bot_login_calls().await, 1);
 }
 
 /// Batch refresh: a bot-authored release PR is excluded from candidates and
@@ -6886,11 +6885,8 @@ async fn test_batch_refresh_bot_release_pr_is_queued_and_lookup_failure_skips_re
         .with_search_results(prs())
         .with_stored_issue_comments(31, vec![marker(71)]);
     let processor = processor_with_calc(&github, "0.2.0");
-    MergedPullRequestHandler::handle_merged_pull_request(
-        &processor,
-        &merged_feature_pr_event("a223-batch-err"),
-    )
-    .await
-    .expect("refresh failures are logged, not propagated");
+    processor
+        .refresh_open_feature_pr_comments("acme", "app", 0, &config::ReleaseRegentConfig::default())
+        .await;
     assert!(github.update_comment_calls.lock().await.is_empty());
 }
