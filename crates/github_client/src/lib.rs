@@ -1695,7 +1695,59 @@ impl GitHubOperations for GitHubClient {
 
     #[instrument(skip(self))]
     async fn get_app_bot_login(&self) -> CoreResult<String> {
-        unimplemented!("GET /app bot login lookup (#223)")
+        info!("Looking up the App's bot login");
+        let response = self
+            .sdk_client
+            .get_as_app("/app")
+            .await
+            .map_err(map_sdk_error)?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            let code = status.as_u16();
+            return Err(match code {
+                // A 401 means GitHub rejected the JWT: transient (clock skew,
+                // brief auth hiccup); the event is retried with a fresh JWT.
+                401 => {
+                    warn!(
+                        status = code,
+                        "App lookup returned 401 - transient JWT rejection; event will be retried"
+                    );
+                    CoreError::network(format!(
+                        "app lookup failed with 401 (transient auth token rejection): {body}"
+                    ))
+                }
+                // 5xx responses are server-side errors - transient and retryable.
+                s if s >= 500 => {
+                    warn!(
+                        status = code,
+                        "App lookup returned server error - will retry"
+                    );
+                    CoreError::network(format!("app lookup failed with server error {s}: {body}"))
+                }
+                // All other failures (403, other 4xx) are permanent.
+                _ => CoreError::GitHub {
+                    source: Box::new(std::io::Error::new(
+                        std::io::ErrorKind::Other,
+                        format!("app lookup failed with status {status}: {body}"),
+                    )),
+                    context: None,
+                },
+            });
+        }
+
+        let body: serde_json::Value = response.json().await.map_err(CoreError::github)?;
+        match body["slug"].as_str() {
+            Some(slug) if !slug.trim().is_empty() => Ok(format!("{slug}[bot]")),
+            _ => Err(CoreError::GitHub {
+                source: Box::new(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "app lookup: response missing a non-empty 'slug' field",
+                )),
+                context: None,
+            }),
+        }
     }
 
     #[instrument(skip(self))]
