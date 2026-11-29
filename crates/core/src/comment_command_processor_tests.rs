@@ -3084,3 +3084,40 @@ async fn test_process_set_version_on_feature_pr_still_rejected_even_when_bot_aut
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
     assert!(github.created_prs().await.is_empty());
 }
+
+#[tokio::test]
+async fn test_process_set_version_skips_author_lookup_for_non_release_branch() {
+    // A failing lookup must not surface: the cheaper branch check rejects first.
+    let github = github_with_pr(
+        TestGitHub::new().with_bot_login_error().await,
+        make_open_pr(93, "abc123"),
+    )
+    .await;
+
+    let result = run_set_version(&github).await;
+
+    assert!(result.is_ok(), "expected Ok, got: {result:?}");
+    assert_scope_rejection(&github.issue_comments().await);
+    assert_eq!(
+        github.bot_login_calls().await,
+        0,
+        "author lookup must be skipped for a PR that fails the branch check"
+    );
+}
+
+#[tokio::test]
+async fn test_process_set_version_skips_author_lookup_for_fork_release_branch() {
+    let mut pr = release_pr_by(Some("release-regent[bot]"));
+    pr.head.repo = stub_repo("attacker", "app");
+    let github = github_with_pr(TestGitHub::new().with_bot_login_error().await, pr).await;
+
+    let result = run_set_version(&github).await;
+
+    assert!(result.is_ok(), "expected Ok, got: {result:?}");
+    assert_scope_rejection(&github.issue_comments().await);
+    assert_eq!(
+        github.bot_login_calls().await,
+        0,
+        "author lookup must be skipped for a PR that fails the head-repo check"
+    );
+}
