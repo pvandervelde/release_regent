@@ -244,6 +244,24 @@ impl<'a, G: GitHubOperations + Send + Sync> ReleaseAutomator<'a, G> {
             ));
         }
 
+        // Defence in depth (#223): only a PR authored by the App's own bot
+        // identity is a release PR. A failed lookup fails closed and the error
+        // propagates unchanged so the caller can retry.
+        let bot_login = self.github.get_app_bot_login().await?;
+        if let Err(rejection) = payload_release_pr_author_rejection(&event.payload, &bot_login) {
+            warn!(
+                owner,
+                repo,
+                reason = ?rejection,
+                correlation_id,
+                "Refusing to automate release: PR was not authored by this GitHub App"
+            );
+            return Err(CoreError::invalid_input(
+                "payload",
+                crate::AUTHOR_PAYLOAD_REJECTED,
+            ));
+        }
+
         let (branch, merge_sha, pr_body, pr_title) = extract_payload_fields(event)?;
         let version = extract_version_from_pr(
             &branch,
@@ -871,6 +889,12 @@ pub fn payload_release_pr_head_repo_rejection(
 }
 
 /// Why a pull request was rejected by the author check (#223).
+///
+/// Returned by [`release_pr_author_rejection`] and
+/// [`payload_release_pr_author_rejection`]. The `Display` form is a short,
+/// single-line message. Logins are attacker-influenced input, so callers should
+/// keep them out of error text returned to event sources and log the rejection
+/// with `Debug` formatting.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthorRejection {
     /// Authored by someone other than the App's bot identity.
@@ -887,34 +911,72 @@ pub enum AuthorRejection {
 impl std::fmt::Display for AuthorRejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ForeignAuthor { .. } => write!(f, "stub"),
-            Self::MissingAuthorInfo => write!(f, "stub"),
+            Self::ForeignAuthor { actual, expected } => write!(
+                f,
+                "pull request author '{actual}' is not the App bot '{expected}'"
+            ),
+            Self::MissingAuthorInfo => write!(f, "pull request author is unknown"),
         }
+    }
+}
+
+/// Compare an optional author login with the expected bot login.
+///
+/// ASCII case-insensitive exact match (GitHub logins are case-insensitive;
+/// Unicode folding is deliberately not applied). Fails closed when the actual
+/// login or the expected login is missing or empty.
+fn compare_author(actual: Option<&str>, expected_login: &str) -> Result<(), AuthorRejection> {
+    match actual {
+        Some(actual) if !actual.is_empty() && !expected_login.is_empty() => {
+            if actual.eq_ignore_ascii_case(expected_login) {
+                Ok(())
+            } else {
+                Err(AuthorRejection::ForeignAuthor {
+                    actual: actual.to_string(),
+                    expected: expected_login.to_string(),
+                })
+            }
+        }
+        _ => Err(AuthorRejection::MissingAuthorInfo),
     }
 }
 
 /// Check that a pull request was authored by `expected_login`.
 ///
+/// A release PR is only ever opened by the App's own bot identity
+/// (`{app-slug}[bot]`). The comparison is an ASCII case-insensitive exact match
+/// on `pr.user.login`. Fails closed: a missing or empty author login, or an
+/// empty `expected_login`, is rejected as [`AuthorRejection::MissingAuthorInfo`].
+///
 /// # Errors
 ///
 /// Returns an [`AuthorRejection`] when the author differs or is unknown.
 pub fn release_pr_author_rejection(
-    _pr: &crate::traits::github_operations::PullRequest,
-    _expected_login: &str,
+    pr: &crate::traits::github_operations::PullRequest,
+    expected_login: &str,
 ) -> Result<(), AuthorRejection> {
-    Ok(())
+    compare_author(pr.user.login.as_deref(), expected_login)
 }
 
 /// Payload variant of [`release_pr_author_rejection`] using `/pull_request/user/login`.
+///
+/// A missing, `null`, non-string or empty login (or an empty `expected_login`)
+/// is rejected as [`AuthorRejection::MissingAuthorInfo`]. No other payload field
+/// (`sender`, `merged_by`, ...) is consulted.
 ///
 /// # Errors
 ///
 /// Returns an [`AuthorRejection`] when the author differs or is unknown.
 pub fn payload_release_pr_author_rejection(
-    _payload: &serde_json::Value,
-    _expected_login: &str,
+    payload: &serde_json::Value,
+    expected_login: &str,
 ) -> Result<(), AuthorRejection> {
-    Ok(())
+    compare_author(
+        payload
+            .pointer("/pull_request/user/login")
+            .and_then(serde_json::Value::as_str),
+        expected_login,
+    )
 }
 
 #[cfg(test)]
