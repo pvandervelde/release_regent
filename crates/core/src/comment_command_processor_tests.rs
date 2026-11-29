@@ -2993,8 +2993,11 @@ async fn test_process_set_version_rejected_for_slug_without_bot_suffix() {
 
 #[tokio::test]
 async fn test_process_set_version_rejected_for_padded_bot_login() {
-    let github =
-        github_with_pr(TestGitHub::new(), release_pr_by(Some("release-regent[bot] "))).await;
+    let github = github_with_pr(
+        TestGitHub::new(),
+        release_pr_by(Some("release-regent[bot] ")),
+    )
+    .await;
     assert_rejected_like_non_release_pr(&github).await;
 }
 
@@ -3018,7 +3021,11 @@ async fn test_process_set_version_rejected_for_fork_pr_with_wrong_author() {
 
 #[tokio::test]
 async fn test_process_set_version_accepted_when_release_pr_authored_by_bot() {
-    let github = github_with_pr(TestGitHub::new(), release_pr_by(Some("release-regent[bot]"))).await;
+    let github = github_with_pr(
+        TestGitHub::new(),
+        release_pr_by(Some("release-regent[bot]")),
+    )
+    .await;
 
     let result = run_set_version(&github).await;
 

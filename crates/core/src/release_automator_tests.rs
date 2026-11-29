@@ -2689,9 +2689,7 @@ mod author_rejection {
     #[test]
     fn payload_kelvin_sign_does_not_fold_to_ascii_k() {
         // Only ASCII case folding is allowed.
-        assert!(
-            payload_release_pr_author_rejection(&payload_by(json!("\u{212a}")), "k").is_err()
-        );
+        assert!(payload_release_pr_author_rejection(&payload_by(json!("\u{212a}")), "k").is_err());
     }
 
     #[test]
@@ -3012,15 +3010,13 @@ mod automate_author_rejection {
     const SHA: &str = "deadbeef1234567890deadbeef1234567890abcd";
 
     fn event_by(login: serde_json::Value) -> ProcessingEvent {
-        let mut event =
-            make_release_pr_event("release/v1.2.3", SHA, "## Changelog\n\n- feat: x\n");
+        let mut event = make_release_pr_event("release/v1.2.3", SHA, "## Changelog\n\n- feat: x\n");
         event.payload["pull_request"]["user"] = serde_json::json!({ "login": login });
         event
     }
 
     fn event_without_user() -> ProcessingEvent {
-        let mut event =
-            make_release_pr_event("release/v1.2.3", SHA, "## Changelog\n\n- feat: x\n");
+        let mut event = make_release_pr_event("release/v1.2.3", SHA, "## Changelog\n\n- feat: x\n");
         event.payload["pull_request"]
             .as_object_mut()
             .unwrap()
@@ -3034,10 +3030,7 @@ mod automate_author_rejection {
             github.created_releases().await.is_empty(),
             "release created"
         );
-        assert!(
-            github.deleted_branches().await.is_empty(),
-            "branch deleted"
-        );
+        assert!(github.deleted_branches().await.is_empty(), "branch deleted");
     }
 
     #[tokio::test]

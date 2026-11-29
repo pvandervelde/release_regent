@@ -742,7 +742,10 @@ fn test_tag_builder_with_created_at_sets_timestamp() {
 async fn test_get_app_bot_login_defaults_to_release_regent_bot() {
     let mock = make_mock();
 
-    assert_eq!(mock.get_app_bot_login().await.unwrap(), "release-regent[bot]");
+    assert_eq!(
+        mock.get_app_bot_login().await.unwrap(),
+        "release-regent[bot]"
+    );
 }
 
 #[tokio::test]
@@ -756,7 +759,10 @@ async fn test_get_app_bot_login_returns_the_configured_login() {
 async fn test_get_app_bot_login_configured_login_survives_clone_and_scoping() {
     let mock = make_mock().with_app_bot_login("my-regent[bot]");
 
-    assert_eq!(mock.clone().get_app_bot_login().await.unwrap(), "my-regent[bot]");
+    assert_eq!(
+        mock.clone().get_app_bot_login().await.unwrap(),
+        "my-regent[bot]"
+    );
     assert_eq!(
         mock.scoped_to(7).get_app_bot_login().await.unwrap(),
         "my-regent[bot]"
@@ -774,7 +780,10 @@ async fn test_get_app_bot_login_error_injection_returns_error() {
 async fn test_get_app_bot_login_error_injection_is_scoped_to_that_method() {
     let mock = make_mock().with_method_error("get_installation_id_for_repo", "boom");
 
-    assert_eq!(mock.get_app_bot_login().await.unwrap(), "release-regent[bot]");
+    assert_eq!(
+        mock.get_app_bot_login().await.unwrap(),
+        "release-regent[bot]"
+    );
 }
 
 #[tokio::test]

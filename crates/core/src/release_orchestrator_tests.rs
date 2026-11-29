@@ -3555,7 +3555,10 @@ async fn test_orchestrate_fails_closed_when_bot_login_lookup_fails() {
 
     let result = orchestrate_1_2_3(&github).await;
 
-    assert!(result.is_err(), "lookup failure must fail closed: {result:?}");
+    assert!(
+        result.is_err(),
+        "lookup failure must fail closed: {result:?}"
+    );
     assert!(github.created_branches().await.is_empty());
     assert!(github.created_prs().await.is_empty());
     assert!(github.updated_prs().await.is_empty());

@@ -263,9 +263,10 @@ async fn test_get_app_bot_login_reflects_the_slug_from_the_response() {
 /// `name` is never used.
 #[tokio::test]
 async fn test_get_app_bot_login_uses_slug_not_name_and_keeps_case() {
-    let login = bot_login_with_response(ResponseTemplate::new(200).set_body_json(
-        serde_json::json!({ "slug": "My-Regent", "name": "Totally Different" }),
-    ))
+    let login = bot_login_with_response(
+        ResponseTemplate::new(200)
+            .set_body_json(serde_json::json!({ "slug": "My-Regent", "name": "Totally Different" })),
+    )
     .await;
 
     assert_eq!(login.unwrap(), "My-Regent[bot]");
@@ -278,7 +279,8 @@ async fn test_get_app_bot_login_issues_exactly_one_get_app_request() {
     Mock::given(method("GET"))
         .and(path("/app"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "slug": "release-regent" })),
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "slug": "release-regent" })),
         )
         .expect(1)
         .mount(&server)
@@ -317,7 +319,10 @@ async fn test_get_app_bot_login_invalid_slug_is_an_error() {
         )
         .await;
 
-        assert!(result.is_err(), "slug {slug} must be rejected, got {result:?}");
+        assert!(
+            result.is_err(),
+            "slug {slug} must be rejected, got {result:?}"
+        );
     }
 }
 
