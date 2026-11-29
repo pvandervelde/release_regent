@@ -113,6 +113,34 @@ The check is based on repository identity rather than the `fork` flag, because a
 repository that is itself a fork of another repository must still be able to run its own
 release PRs.
 
+## Only pull requests authored by the App are release PRs
+
+Release Regent creates every release PR itself, through its GitHub App. The PR is therefore
+authored by the App's bot identity, `{app-slug}[bot]` (for example `release-regent[bot]`). A
+pull request that merely carries a `release/v*` head branch, but was opened by a person or
+by another app, is not a release PR. This is defence in depth next to the same-repository check
+above: it stops a collaborator with write access from pushing a `release/v9.0.0` branch,
+opening a PR from it and having Release Regent tag and publish it.
+
+The author is compared with `pull_request.user.login` (ASCII case-insensitive, exact match).
+Release Regent learns its own login by calling `GET /app` with its App JWT and appending
+`[bot]` to the returned `slug`. That endpoint needs no extra permission, but the App must be
+able to call it. The check fails closed: a missing or empty author login, or a failed lookup
+of the App's own login, means the PR is not treated as a release PR (a failed lookup is
+reported as an error so the event can be retried).
+
+The check is applied where Release Regent acts on, or adopts, a release PR:
+
+- The step that tags the release, publishes it and deletes the branch, and the handler for a
+  merged release PR, refuse a payload not authored by the App with an invalid-input error
+  before making any change. The error text does not include the logins.
+- A PR not authored by the App is never adopted as the "existing release PR".
+- `!set-version` is rejected on a PR not authored by the App.
+
+Status comments and the scans of open pull requests are intentionally unchanged: they only
+read information and never create tags, releases or branches, so they keep matching on the
+branch pattern and the same-repository check.
+
 ## What happens to the branch after the release
 
 After the release PR is merged and the GitHub release is published, Release Regent
