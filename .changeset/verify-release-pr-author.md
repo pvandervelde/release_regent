@@ -15,8 +15,10 @@ before a merged release PR is acted on (`ReleaseAutomator::automate` and the `Re
 handler return an invalid-input error before any tag, release or branch deletion), when
 adopting an existing release PR, and for `!set-version`. The check fails closed: a missing or
 empty author login, or a failed lookup of the App's own login, is never treated as a release
-PR (a failed lookup is returned as an error so the event can be retried). Status comments
-and open-PR scans are unchanged.
+PR (a failed lookup is returned as an error so the event can be retried). The same rule
+applies to the PR status comment, the "release already queued" annotation, merged-PR routing
+and the post-merge comment refresh, so a human-authored `release/v*` PR is handled as an
+ordinary feature PR.
 
 Release Regent looks up its own login with `GET /app` (App JWT), which needs no additional
 permission. No configuration is required.

@@ -137,9 +137,11 @@ The check is applied where Release Regent acts on, or adopts, a release PR:
 - A PR not authored by the App is never adopted as the "existing release PR".
 - `!set-version` is rejected on a PR not authored by the App.
 
-Status comments and the scans of open pull requests are intentionally unchanged: they only
-read information and never create tags, releases or branches, so they keep matching on the
-branch pattern and the same-repository check.
+The PR status comment, the "release already queued" annotation on feature PR comments, the
+routing of merged pull requests and the post-merge comment refresh apply the same rule: a PR
+on a `release/v*` branch that was not authored by the App is handled as an ordinary feature
+PR. If the App's own login cannot be looked up, the event fails (and can be retried) instead
+of guessing.
 
 ## What happens to the branch after the release
 
