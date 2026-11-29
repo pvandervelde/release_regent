@@ -251,3 +251,53 @@ fn test_sdk_types_reexported() {
     let installation_id = SdkInstallationId::new(67890);
     assert_eq!(installation_id.as_u64(), 67890);
 }
+
+// ============================================================================
+// List-PRs conversion: head repository identity (fork rejection, #222)
+// ============================================================================
+
+fn list_pr_item_json(head_repo: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "number": 7,
+        "title": "release",
+        "body": null,
+        "state": "open",
+        "draft": false,
+        "user": { "login": "octocat" },
+        "head": { "ref": "release/v9.0.0", "sha": "abc", "repo": head_repo },
+        "base": {
+            "ref": "master",
+            "sha": "def",
+            "repo": { "id": 1, "name": "repo", "full_name": "org/repo" }
+        },
+        "created_at": "2024-01-01T00:00:00Z",
+        "updated_at": "2024-01-01T00:00:00Z"
+    })
+}
+
+#[test]
+fn test_list_pr_conversion_null_head_repo_yields_empty_full_name() {
+    let item: ListPrItem =
+        serde_json::from_value(list_pr_item_json(serde_json::Value::Null)).unwrap();
+
+    let pr = list_pr_item_to_release_regent_pr(item);
+
+    assert!(pr.head.repo.full_name.is_empty());
+    assert_eq!(pr.head.repo.id, 0);
+    assert!(
+        release_regent_core::release_automator::release_pr_head_repo_rejection(&pr).is_err(),
+        "a PR whose head repository is null (deleted fork) must be rejected as a release PR"
+    );
+}
+
+#[test]
+fn test_list_pr_conversion_fork_head_repo_is_rejected() {
+    let item: ListPrItem = serde_json::from_value(list_pr_item_json(
+        serde_json::json!({ "id": 2, "name": "repo", "full_name": "attacker/repo" }),
+    ))
+    .unwrap();
+
+    let pr = list_pr_item_to_release_regent_pr(item);
+
+    assert!(release_regent_core::release_automator::release_pr_head_repo_rejection(&pr).is_err());
+}

@@ -1222,6 +1222,11 @@ where
             "{}/",
             release_orchestrator::OrchestratorConfig::DEFAULT_BRANCH_PREFIX
         );
+        // This deliberately uses a coarse `<prefix>/` match rather than
+        // `is_release_pr_branch`: the repository configuration (and so the version
+        // prefix) is not loaded yet at this point. Being broader here only makes the
+        // check stricter: any PR on a `release/…` ref must pass the same-repository
+        // check before it can be routed as a release PR.
         let head_repo_ok = if merged_pr_head_ref.starts_with(&release_branch_prefix) {
             match release_automator::payload_release_pr_head_repo_rejection(&event.payload) {
                 Ok(()) => true,

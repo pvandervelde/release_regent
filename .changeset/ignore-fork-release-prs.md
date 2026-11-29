@@ -22,3 +22,8 @@ any `id` that is present but not a positive integer, is rejected as malformed); 
 per-event rejections are logged at `info` level; `warn` is reserved for a merged fork PR on a
 release branch and the automator/handler refusals. The `rr` sample webhook now carries
 same-repository `head.repo` and `base.repo` information.
+
+**Note for custom event sources:** payloads that do not come straight from GitHub (for example
+files passed to the `rr` CLI) must include `pull_request.head.repo.full_name` and
+`pull_request.base.repo.full_name`. A `release/v*` payload without them is no longer treated as
+a release PR. See the CLI reference for details.
