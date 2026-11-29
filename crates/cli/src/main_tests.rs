@@ -238,3 +238,42 @@ async fn test_dispatch_event_extracts_repository_metadata() {
     assert_eq!(events[0].repository.default_branch, "develop");
     assert_eq!(events[0].installation_id, 99);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Sample webhook payload (#222)
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn generated_sample_webhook() -> serde_json::Value {
+    serde_json::from_str(&generate_sample_webhook()).expect("sample webhook must be valid JSON")
+}
+
+#[test]
+fn sample_webhook_passes_the_head_repo_rejection_check() {
+    let payload = generated_sample_webhook();
+
+    assert_eq!(
+        release_regent_core::release_automator::payload_release_pr_head_repo_rejection(&payload),
+        Ok(()),
+        "the sample payload must describe a same-repository pull request"
+    );
+}
+
+#[test]
+fn sample_webhook_head_and_base_repo_full_names_are_present_and_equal() {
+    let payload = generated_sample_webhook();
+    let head = payload.pointer("/pull_request/head/repo/full_name");
+    let base = payload.pointer("/pull_request/base/repo/full_name");
+
+    assert!(head.and_then(serde_json::Value::as_str).is_some());
+    assert_eq!(head, base);
+}
+
+#[test]
+fn sample_webhook_head_and_base_repo_full_names_match_the_repository_object() {
+    let payload = generated_sample_webhook();
+
+    assert_eq!(
+        payload.pointer("/pull_request/head/repo/full_name"),
+        payload.pointer("/repository/full_name")
+    );
+}

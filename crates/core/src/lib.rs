@@ -227,6 +227,13 @@ pub use github_version_calculator::GitHubVersionCalculator;
 pub use manifest::{ManifestFileConfig, ManifestFormat};
 pub use traits::{ConfigurationProvider, GitHubOperations, GitOperations, VersionCalculator};
 
+/// Constant error text for payloads rejected by the head-repository (fork) guard.
+///
+/// Repository names from the payload are attacker-controlled, so they are kept
+/// out of the error text and only appear in the structured log.
+pub(crate) const FORK_PAYLOAD_REJECTED: &str =
+    "pull request head repository is not the base repository (see docs/user/reference/cli.md, \"Custom event files\")";
+
 // ─────────────────────────────────────────────────────────────────────────────
 // MergedPullRequestHandler — event handler trait
 // ─────────────────────────────────────────────────────────────────────────────
@@ -337,6 +344,21 @@ where
         let correlation_id = &event.correlation_id;
         let owner = &event.repository.owner;
         let repo = &event.repository.name;
+
+        // Defence in depth (#222): never act on a merged PR whose head is not
+        // in the base repository, before any configuration or GitHub call.
+        if let Err(rejection) =
+            release_automator::payload_release_pr_head_repo_rejection(&event.payload)
+        {
+            tracing::warn!(
+                owner = %owner,
+                repo = %repo,
+                reason = ?rejection,
+                correlation_id = %correlation_id,
+                "Refusing to handle ReleasePrMerged: PR head is not in the base repository"
+            );
+            return Err(CoreError::invalid_input("payload", FORK_PAYLOAD_REJECTED));
+        }
 
         let repo_config = self
             .configuration_provider
@@ -568,7 +590,27 @@ where
             let version_prefix = repo_config.core.version_prefix.clone();
             let scoped_github = self.github_operations.scoped_to(installation_id);
 
-            let body = if is_release_pr_branch(&pr_head_branch, &branch_prefix, &version_prefix) {
+            let is_release_pr =
+                is_release_pr_branch(&pr_head_branch, &branch_prefix, &version_prefix)
+                    && match release_automator::payload_release_pr_head_repo_rejection(
+                        &event.payload,
+                    ) {
+                        Ok(()) => true,
+                        Err(rejection) => {
+                            tracing::info!(
+                                owner = %owner,
+                                repo = %repo,
+                                pr = pr_number,
+                                head_ref = %pr_head_branch,
+                                reason = ?rejection,
+                                "Ignoring release branch pattern match: PR head is not in the \
+                                 base repository; treating as a feature PR"
+                            );
+                            false
+                        }
+                    };
+
+            let body = if is_release_pr {
                 // Release PR path (F.3): extract version from branch name.
                 let release_version = release_automator::extract_version_from_branch(
                     &pr_head_branch,
@@ -634,6 +676,7 @@ where
                         vec![]
                     })
                     .iter()
+                    .filter(|pr| release_automator::release_pr_head_repo_rejection(pr).is_ok())
                     .filter_map(|pr| {
                         release_automator::extract_version_from_branch(
                             &pr.head.ref_name,
@@ -1179,7 +1222,31 @@ where
             "{}/",
             release_orchestrator::OrchestratorConfig::DEFAULT_BRANCH_PREFIX
         );
-        if merged_pr_head_ref.starts_with(&release_branch_prefix) {
+        // This deliberately uses a coarse `<prefix>/` match rather than
+        // `is_release_pr_branch`: the repository configuration (and so the version
+        // prefix) is not loaded yet at this point. Being broader here only makes the
+        // check stricter: any PR on a `release/…` ref must pass the same-repository
+        // check before it can be routed as a release PR.
+        let head_repo_ok = if merged_pr_head_ref.starts_with(&release_branch_prefix) {
+            match release_automator::payload_release_pr_head_repo_rejection(&event.payload) {
+                Ok(()) => true,
+                Err(rejection) => {
+                    tracing::warn!(
+                        owner = %owner,
+                        repo = %repo,
+                        head_ref = %merged_pr_head_ref,
+                        reason = ?rejection,
+                        correlation_id = %correlation_id,
+                        "Ignoring release branch pattern match: PR head is not in the base \
+                         repository; handling as a regular merged PR"
+                    );
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        if head_repo_ok {
             use traits::configuration_provider::LoadOptions;
             let installation_id = self.resolve_installation_id(owner, repo).await?;
             let repo_config = self
@@ -2021,7 +2088,10 @@ where
         // so we can annotate feature PR comments when a release is already queued.
         let queued_release_version: Option<versioning::SemanticVersion> = open_prs
             .iter()
-            .filter(|pr| is_release_pr_branch(&pr.head.ref_name, &branch_prefix, &version_prefix))
+            .filter(|pr| {
+                is_release_pr_branch(&pr.head.ref_name, &branch_prefix, &version_prefix)
+                    && release_automator::release_pr_head_repo_rejection(pr).is_ok()
+            })
             .filter_map(|pr| {
                 release_automator::extract_version_from_branch(
                     &pr.head.ref_name,
@@ -2035,7 +2105,10 @@ where
         // Feature PRs only; skip excluded authors; cap at 25.
         let candidates: Vec<_> = open_prs
             .into_iter()
-            .filter(|pr| !is_release_pr_branch(&pr.head.ref_name, &branch_prefix, &version_prefix))
+            .filter(|pr| {
+                !(is_release_pr_branch(&pr.head.ref_name, &branch_prefix, &version_prefix)
+                    && release_automator::release_pr_head_repo_rejection(pr).is_ok())
+            })
             .filter(|pr| {
                 let login = pr.user.login.as_deref().unwrap_or_default();
                 !excluded.iter().any(|a| a == login)

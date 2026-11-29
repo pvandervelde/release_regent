@@ -129,7 +129,8 @@ fn merged_release_pr_payload() -> serde_json::Value {
         "action": "closed",
         "pull_request": {
             "merged": true,
-            "head": { "ref": "release/v1.2.3" }
+            "head": { "ref": "release/v1.2.3", "repo": { "full_name": "owner/test-repo" } },
+            "base": { "repo": { "full_name": "owner/test-repo" } }
         },
         "repository": {
             "id": 1,
@@ -374,7 +375,8 @@ fn test_classify_event_custom_prefix_matching_branch_returns_release_pr_merged()
         "action": "closed",
         "pull_request": {
             "merged": true,
-            "head": { "ref": "custom/v1.2.3" }
+            "head": { "ref": "custom/v1.2.3", "repo": { "full_name": "owner/test-repo" } },
+            "base": { "repo": { "full_name": "owner/test-repo" } }
         }
     });
     let result = classify_event("pull_request", &payload, "custom", "v");
@@ -410,7 +412,8 @@ fn test_classify_event_default_prefix_unchanged_behavior_for_release_branch() {
         "action": "closed",
         "pull_request": {
             "merged": true,
-            "head": { "ref": "release/v2.0.0" }
+            "head": { "ref": "release/v2.0.0", "repo": { "full_name": "owner/test-repo" } },
+            "base": { "repo": { "full_name": "owner/test-repo" } }
         }
     });
     let result = classify_event("pull_request", &payload, "release", "v");
@@ -1649,4 +1652,87 @@ async fn test_handle_event_metadata_repo_of_another_org_is_also_dropped() {
     handler.handle_event(&envelope).await.expect("must be Ok");
 
     assert!(rx.try_recv().is_err());
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Fork / foreign head repository handling (#222)
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn merged_pr_with_repos(
+    head_ref: &str,
+    head_repo: serde_json::Value,
+    base_repo: serde_json::Value,
+) -> serde_json::Value {
+    json!({
+        "action": "closed",
+        "pull_request": {
+            "merged": true,
+            "head": { "ref": head_ref, "repo": head_repo },
+            "base": { "ref": "main", "repo": base_repo }
+        }
+    })
+}
+
+#[test]
+fn test_classify_event_fork_head_with_release_ref_is_not_release_pr() {
+    let payload = merged_pr_with_repos(
+        "release/v9.0.0",
+        json!({ "full_name": "attacker/test-repo", "fork": true }),
+        json!({ "full_name": "owner/test-repo", "fork": false }),
+    );
+    let result = classify_event("pull_request", &payload, "release", "v");
+    assert_eq!(result, EventType::PullRequestMerged);
+}
+
+#[test]
+fn test_classify_event_fork_flag_with_different_full_name_is_not_release_pr() {
+    // Same repository name under a different owner: the full_name comparison
+    // must use the owner, not just the repo name.
+    let payload = merged_pr_with_repos(
+        "release/v9.0.0",
+        json!({ "name": "test-repo", "full_name": "someone-else/test-repo" }),
+        json!({ "name": "test-repo", "full_name": "owner/test-repo" }),
+    );
+    assert_eq!(
+        classify_event("pull_request", &payload, "release", "v"),
+        EventType::PullRequestMerged
+    );
+}
+
+#[test]
+fn test_classify_event_deleted_fork_null_head_repo_is_not_release_pr() {
+    let payload = merged_pr_with_repos(
+        "release/v9.0.0",
+        serde_json::Value::Null,
+        json!({ "full_name": "owner/test-repo" }),
+    );
+    assert_eq!(
+        classify_event("pull_request", &payload, "release", "v"),
+        EventType::PullRequestMerged
+    );
+}
+
+#[test]
+fn test_classify_event_missing_repo_info_fails_closed() {
+    let payload = json!({
+        "action": "closed",
+        "pull_request": { "merged": true, "head": { "ref": "release/v9.0.0" } }
+    });
+    assert_eq!(
+        classify_event("pull_request", &payload, "release", "v"),
+        EventType::PullRequestMerged
+    );
+}
+
+#[test]
+fn test_classify_event_same_repo_head_matches_case_insensitively() {
+    let payload = merged_pr_with_repos(
+        "release/v1.0.0",
+        json!({ "full_name": "Owner/Test-Repo", "fork": false }),
+        json!({ "full_name": "owner/test-repo", "fork": false }),
+    );
+    assert_eq!(
+        classify_event("pull_request", &payload, "release", "v"),
+        EventType::ReleasePrMerged
+    );
 }

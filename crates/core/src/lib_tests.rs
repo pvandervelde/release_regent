@@ -2989,8 +2989,8 @@ async fn test_handle_merged_release_pr_clears_stale_override_labels_from_open_pr
         payload: serde_json::json!({
             "pull_request": {
                 // Head branch starts with "release/v" → release PR path.
-                "head": { "ref": "release/v1.0.0" },
-                "base": { "ref": "main" },
+                "head": { "ref": "release/v1.0.0", "repo": { "full_name": "acme/app" } },
+                "base": { "ref": "main", "repo": { "full_name": "acme/app" } },
                 "number": 100,
                 "merge_commit_sha": "d".repeat(40)
             }
@@ -3102,8 +3102,8 @@ async fn test_handle_merged_release_pr_removes_override_label_from_previously_me
         },
         payload: serde_json::json!({
             "pull_request": {
-                "head": { "ref": "release/v2.0.0" },
-                "base": { "ref": "main" },
+                "head": { "ref": "release/v2.0.0", "repo": { "full_name": "acme/app" } },
+                "base": { "ref": "main", "repo": { "full_name": "acme/app" } },
                 "number": 200,
                 "merge_commit_sha": release_merge_sha
             }
@@ -3215,8 +3215,8 @@ async fn test_handle_merged_release_pr_does_not_remove_override_label_from_pr_wi
         },
         payload: serde_json::json!({
             "pull_request": {
-                "head": { "ref": "release/v2.0.0" },
-                "base": { "ref": "main" },
+                "head": { "ref": "release/v2.0.0", "repo": { "full_name": "acme/app" } },
+                "base": { "ref": "main", "repo": { "full_name": "acme/app" } },
                 "number": 201,
                 "merge_commit_sha": release_merge_sha
             }
@@ -3303,8 +3303,8 @@ async fn test_handle_merged_release_pr_resolves_previous_version_before_automate
         },
         payload: serde_json::json!({
             "pull_request": {
-                "head": { "ref": "release/v2.0.0" },
-                "base": { "ref": "main" },
+                "head": { "ref": "release/v2.0.0", "repo": { "full_name": "acme/app" } },
+                "base": { "ref": "main", "repo": { "full_name": "acme/app" } },
                 "number": 203,
                 "merge_commit_sha": "66ff".repeat(10)
             }
@@ -3404,8 +3404,8 @@ async fn test_handle_merged_release_pr_removes_labels_from_multiple_previously_m
         },
         payload: serde_json::json!({
             "pull_request": {
-                "head": { "ref": "release/v2.0.0" },
-                "base": { "ref": "main" },
+                "head": { "ref": "release/v2.0.0", "repo": { "full_name": "acme/app" } },
+                "base": { "ref": "main", "repo": { "full_name": "acme/app" } },
                 "number": 201,
                 "merge_commit_sha": release_merge_sha
             }
@@ -3490,8 +3490,8 @@ async fn test_handle_merged_release_pr_skips_merged_pr_scan_when_no_prior_releas
         },
         payload: serde_json::json!({
             "pull_request": {
-                "head": { "ref": "release/v1.0.0" },
-                "base": { "ref": "main" },
+                "head": { "ref": "release/v1.0.0", "repo": { "full_name": "acme/app" } },
+                "base": { "ref": "main", "repo": { "full_name": "acme/app" } },
                 "number": 202,
                 "merge_commit_sha": "55ee".repeat(10)
             }
@@ -3585,8 +3585,8 @@ async fn test_handle_merged_release_pr_merged_pr_scan_failure_is_swallowed() {
         },
         payload: serde_json::json!({
             "pull_request": {
-                "head": { "ref": "release/v2.0.0" },
-                "base": { "ref": "main" },
+                "head": { "ref": "release/v2.0.0", "repo": { "full_name": "acme/app" } },
+                "base": { "ref": "main", "repo": { "full_name": "acme/app" } },
                 "number": 204,
                 "merge_commit_sha": "88bb".repeat(10)
             }
@@ -3652,8 +3652,8 @@ async fn test_merged_release_pr_creates_tag_not_new_release_branch() {
         },
         payload: serde_json::json!({
             "pull_request": {
-                "head": { "ref": "release/v1.0.0" },
-                "base": { "ref": "main" },
+                "head": { "ref": "release/v1.0.0", "repo": { "full_name": "acme/app" } },
+                "base": { "ref": "main", "repo": { "full_name": "acme/app" } },
                 "number": 50,
                 "merge_commit_sha": "e".repeat(40)
             }
@@ -3724,8 +3724,8 @@ async fn test_clear_stale_labels_skips_prs_without_override_labels() {
         },
         payload: serde_json::json!({
             "pull_request": {
-                "head": { "ref": "release/v2.0.0" },
-                "base": { "ref": "main" },
+                "head": { "ref": "release/v2.0.0", "repo": { "full_name": "acme/app" } },
+                "base": { "ref": "main", "repo": { "full_name": "acme/app" } },
                 "number": 80,
                 "merge_commit_sha": "f".repeat(40)
             }
@@ -3802,8 +3802,8 @@ async fn test_clear_stale_labels_posts_one_comment_per_pr_regardless_of_label_co
         },
         payload: serde_json::json!({
             "pull_request": {
-                "head": { "ref": "release/v3.0.0" },
-                "base": { "ref": "main" },
+                "head": { "ref": "release/v3.0.0", "repo": { "full_name": "acme/app" } },
+                "base": { "ref": "main", "repo": { "full_name": "acme/app" } },
                 "number": 60,
                 "merge_commit_sha": "a".repeat(40)
             }
@@ -4068,8 +4068,8 @@ async fn test_handle_merged_release_pr_list_labels_failure_for_one_pr_continues(
         },
         payload: serde_json::json!({
             "pull_request": {
-                "head": { "ref": "release/v1.1.0" },
-                "base": { "ref": "main" },
+                "head": { "ref": "release/v1.1.0", "repo": { "full_name": "acme/app" } },
+                "base": { "ref": "main", "repo": { "full_name": "acme/app" } },
                 "number": 100,
                 "merge_commit_sha": "d".repeat(40)
             }
@@ -4136,8 +4136,8 @@ async fn test_handle_merged_release_pr_remove_label_failure_still_posts_cleanup_
         },
         payload: serde_json::json!({
             "pull_request": {
-                "head": { "ref": "release/v1.1.0" },
-                "base": { "ref": "main" },
+                "head": { "ref": "release/v1.1.0", "repo": { "full_name": "acme/app" } },
+                "base": { "ref": "main", "repo": { "full_name": "acme/app" } },
                 "number": 100,
                 "merge_commit_sha": "e".repeat(40)
             }
@@ -4204,8 +4204,8 @@ async fn test_handle_merged_release_pr_cleanup_comment_failure_event_still_succe
         },
         payload: serde_json::json!({
             "pull_request": {
-                "head": { "ref": "release/v1.1.0" },
-                "base": { "ref": "main" },
+                "head": { "ref": "release/v1.1.0", "repo": { "full_name": "acme/app" } },
+                "base": { "ref": "main", "repo": { "full_name": "acme/app" } },
                 "number": 100,
                 "merge_commit_sha": "g".repeat(40)
             }
@@ -4497,7 +4497,8 @@ fn make_pr_activity_payload(
     serde_json::json!({
         "pull_request": {
             "number": pr_number,
-            "head": { "sha": head_sha, "ref": head_branch },
+            "head": { "sha": head_sha, "ref": head_branch, "repo": { "full_name": "acme/app" } },
+            "base": { "repo": { "full_name": "acme/app" } },
             "user": { "login": author_login }
         }
     })
@@ -5278,7 +5279,8 @@ fn release_pr_merged_event() -> ProcessingEvent {
         repository: test_repo(),
         payload: serde_json::json!({
             "pull_request": {
-                "head": { "ref": "release/v1.2.0" },
+                "head": { "ref": "release/v1.2.0", "repo": { "full_name": "acme/app" } },
+                "base": { "repo": { "full_name": "acme/app" } },
                 "merge_commit_sha": "a".repeat(40),
                 "title": "chore(release): v1.2.0",
                 "body": "## Changelog\n\n- Added a feature"
@@ -5670,8 +5672,8 @@ async fn test_merged_release_pr_via_pull_request_merged_threads_releases_draft_c
         repository: test_repo(),
         payload: serde_json::json!({
             "pull_request": {
-                "head": { "ref": "release/v1.0.0" },
-                "base": { "ref": "main" },
+                "head": { "ref": "release/v1.0.0", "repo": { "full_name": "acme/app" } },
+                "base": { "ref": "main", "repo": { "full_name": "acme/app" } },
                 "number": 51,
                 "merge_commit_sha": "f".repeat(40)
             }
@@ -5776,4 +5778,360 @@ fn test_build_override_consumed_comment_multiple_labels_uses_plural_wording() {
          this PR have been applied — this PR's commits are included in \
          the release that just shipped, so the labels have been removed."
     );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Fork-origin PRs with a release-pattern head ref are not release PRs (#222)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// A fork PR on `release/v1.5.0` opened against the repository must receive the
+/// feature-PR status comment (projected next version), never the release-PR one.
+#[tokio::test]
+async fn test_fork_pr_with_release_branch_is_treated_as_feature_pr_in_status_comment() {
+    let github = TestGitHubForLib::new_empty();
+    let processor = ReleaseRegentProcessor::new(
+        github.clone(),
+        TestConfigForLib,
+        TestVersionCalcForLib::returning("2.0.0"),
+        SpyNotificationSender::new(),
+    );
+
+    let mut payload = make_pr_activity_payload(56, "deadbeef", "release/v1.5.0", "someone");
+    payload["pull_request"]["head"]["repo"] =
+        serde_json::json!({ "full_name": "attacker/app", "fork": true });
+
+    let event = ProcessingEvent {
+        event_id: "f4-fork".into(),
+        correlation_id: "corr-f4-fork".into(),
+        event_type: EventType::PullRequestOpened,
+        repository: test_repo(),
+        payload,
+        received_at: Utc::now(),
+        source: EventSourceKind::Webhook,
+        installation_id: 0,
+    };
+
+    processor
+        .handle_pull_request_activity(&event)
+        .await
+        .expect("handle_pull_request_activity should succeed");
+
+    let comments = github.issue_comments.lock().await;
+    assert_eq!(comments.len(), 1, "expected exactly one comment");
+    assert!(
+        !comments[0].1.contains("1.5.0"),
+        "fork PR must not be rendered as the release PR for 1.5.0; got: {}",
+        comments[0].1
+    );
+}
+
+/// A merged fork PR on `release/v1.0.0` must not enter the release (tagging)
+/// path: the automator must not run, so the result is not `TaggedRelease`.
+#[tokio::test]
+async fn test_merged_fork_pr_with_release_branch_does_not_run_release_automator() {
+    let github = TestGitHubForLib::new_empty();
+    let processor = ReleaseRegentProcessor::new(
+        github.clone(),
+        TestConfigForLib,
+        TestVersionCalcForLib::returning("1.1.0"),
+        SpyNotificationSender::new(),
+    );
+
+    let event = ProcessingEvent {
+        event_id: "evt-fork-merged".into(),
+        correlation_id: "corr-fork-merged".into(),
+        event_type: EventType::PullRequestMerged,
+        repository: RepositoryInfo {
+            owner: "acme".into(),
+            name: "app".into(),
+            default_branch: "main".into(),
+        },
+        payload: serde_json::json!({
+            "pull_request": {
+                "head": { "ref": "release/v1.0.0", "repo": { "full_name": "attacker/app", "fork": true } },
+                "base": { "ref": "main", "repo": { "full_name": "acme/app" } },
+                "number": 100,
+                "merge_commit_sha": "d".repeat(40)
+            }
+        }),
+        received_at: Utc::now(),
+        source: EventSourceKind::Webhook,
+        installation_id: 0,
+    };
+
+    let result = processor.handle_merged_pull_request(&event).await;
+
+    assert!(
+        !matches!(
+            result,
+            Ok(release_orchestrator::OrchestratorResult::TaggedRelease)
+        ),
+        "fork PR must not take the release-tagging path, got: {result:?}"
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Fork-origin release-pattern PRs are ignored by open-PR scans (#222)
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn make_fork_release_pr(number: u64, head_branch: &str) -> PullRequest {
+    let mut pr = make_open_pr_with_author(number, head_branch, "sha-fork", "attacker");
+    pr.head.repo.full_name = "attacker/app".into();
+    pr.head.repo.owner = "attacker".into();
+    pr
+}
+
+fn merged_feature_pr_event(event_id: &str) -> ProcessingEvent {
+    ProcessingEvent {
+        event_id: event_id.into(),
+        correlation_id: format!("corr-{event_id}"),
+        event_type: EventType::PullRequestMerged,
+        repository: test_repo(),
+        payload: serde_json::json!({
+            "pull_request": {
+                "number": 7,
+                "base": { "ref": "main" },
+                "merge_commit_sha": "b".repeat(40),
+                "head": { "sha": "b".repeat(40), "ref": "feat/something" }
+            }
+        }),
+        received_at: Utc::now(),
+        source: EventSourceKind::Webhook,
+        installation_id: 0,
+    }
+}
+
+/// A fork PR on `release/v9.0.0` returned by the "open release PR" search must
+/// not be reported as a queued release in a feature PR's status comment.
+#[tokio::test]
+async fn test_feature_pr_status_comment_ignores_fork_pr_as_queued_release() {
+    let fork_pr = make_fork_release_pr(98, "release/v9.0.0");
+    let github = TestGitHubForLib::new_empty().with_search_results(vec![fork_pr]);
+    let processor = ReleaseRegentProcessor::new(
+        github.clone(),
+        TestConfigForLib,
+        TestVersionCalcForLib::returning("1.3.0"),
+        SpyNotificationSender::new(),
+    );
+
+    let event = ProcessingEvent {
+        event_id: "f4-fork-queued".into(),
+        correlation_id: "corr-f4-fork-queued".into(),
+        event_type: EventType::PullRequestOpened,
+        repository: test_repo(),
+        payload: make_pr_activity_payload(42, "abc1234", "feat/my-feature", "dev"),
+        received_at: Utc::now(),
+        source: EventSourceKind::Webhook,
+        installation_id: 0,
+    };
+
+    processor
+        .handle_pull_request_activity(&event)
+        .await
+        .expect("handle_pull_request_activity should succeed");
+
+    let comments = github.issue_comments.lock().await;
+    assert_eq!(comments.len(), 1, "expected exactly one comment");
+    assert!(
+        !comments[0].1.contains("9.0.0"),
+        "fork PR must not be shown as a queued release; got: {}",
+        comments[0].1
+    );
+}
+
+/// After a merge, the batch refresh must not treat a fork PR on `release/v9.0.0`
+/// as the queued release when annotating other feature PR comments.
+#[tokio::test]
+async fn test_batch_refresh_ignores_fork_pr_as_queued_release() {
+    use crate::traits::github_operations::IssueComment;
+
+    let fork_pr = make_fork_release_pr(97, "release/v9.0.0");
+    let normal_pr = make_open_pr_with_author(31, "feat/real-feature", "sha-real", "alice");
+    let marker_comment = IssueComment {
+        id: 50,
+        body: format!("{}\nOld version", pr_status_commenter::PR_STATUS_MARKER),
+        user_login: None,
+    };
+
+    let github = TestGitHubForLib::new_empty()
+        .with_search_results(vec![fork_pr, normal_pr])
+        .with_stored_issue_comments(31, vec![marker_comment]);
+    let processor = ReleaseRegentProcessor::new(
+        github.clone(),
+        TestConfigForLib,
+        TestVersionCalcForLib::returning("0.2.0"),
+        SpyNotificationSender::new(),
+    );
+
+    let event = merged_feature_pr_event("f4-fork-batch");
+    MergedPullRequestHandler::handle_merged_pull_request(&processor, &event)
+        .await
+        .expect("handle_merged_pull_request should succeed");
+
+    let updates = github.update_comment_calls.lock().await;
+    let normal_update = updates
+        .iter()
+        .find(|(id, _)| *id == 50)
+        .expect("normal PR comment must be refreshed");
+    assert!(
+        !normal_update.1.contains("9.0.0"),
+        "fork PR must not be shown as a queued release; got: {}",
+        normal_update.1
+    );
+}
+
+/// After a merge, a fork PR whose head ref matches the release pattern is an
+/// ordinary PR and must be refreshed like any other feature PR.
+#[tokio::test]
+async fn test_batch_refresh_treats_fork_release_pattern_pr_as_regular_pr() {
+    use crate::traits::github_operations::IssueComment;
+
+    let fork_pr = make_fork_release_pr(97, "release/v9.0.0");
+    let marker_comment = IssueComment {
+        id: 77,
+        body: format!("{}\nOld version", pr_status_commenter::PR_STATUS_MARKER),
+        user_login: None,
+    };
+
+    let github = TestGitHubForLib::new_empty()
+        .with_search_results(vec![fork_pr])
+        .with_stored_issue_comments(97, vec![marker_comment]);
+    let processor = ReleaseRegentProcessor::new(
+        github.clone(),
+        TestConfigForLib,
+        TestVersionCalcForLib::returning("0.2.0"),
+        SpyNotificationSender::new(),
+    );
+
+    let event = merged_feature_pr_event("f4-fork-cand");
+    MergedPullRequestHandler::handle_merged_pull_request(&processor, &event)
+        .await
+        .expect("handle_merged_pull_request should succeed");
+
+    let updates = github.update_comment_calls.lock().await;
+    assert_eq!(
+        updates.len(),
+        1,
+        "fork PR must be refreshed as a regular PR"
+    );
+    assert_eq!(updates[0].0, 77);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// handle_release_pr_merged defence in depth: fork payloads (#222)
+//
+// Convention chosen: `handle_release_pr_merged` returns
+// `Err(CoreError::InvalidInput)` (as `ReleaseAutomator::automate` does) and
+// performs no GitHub write.
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn release_pr_merged_event_with_repos(
+    head_repo: serde_json::Value,
+    base_repo: serde_json::Value,
+) -> ProcessingEvent {
+    let mut event = release_pr_merged_event();
+    event.payload["pull_request"]["head"]["repo"] = head_repo;
+    event.payload["pull_request"]["base"]["repo"] = base_repo;
+    event
+}
+
+async fn run_release_pr_merged(
+    event: &ProcessingEvent,
+) -> (CoreResult<()>, TestGitHubForLib, SpyNotificationSender) {
+    let github = TestGitHubForLib::new_empty();
+    let config = TestConfigWith::new(config_with_notifications(webhook_notifications(true)));
+    let version_calc = TestVersionCalcForLib::returning("1.2.0");
+    let spy = SpyNotificationSender::new();
+    let processor = ReleaseRegentProcessor::new(github.clone(), config, version_calc, spy.clone());
+    let result = MergedPullRequestHandler::handle_release_pr_merged(&processor, event).await;
+    (result, github, spy)
+}
+
+#[tokio::test]
+async fn test_handle_release_pr_merged_fork_payload_returns_invalid_input() {
+    let event = release_pr_merged_event_with_repos(
+        serde_json::json!({ "full_name": "evil/app", "fork": true }),
+        serde_json::json!({ "full_name": "acme/app" }),
+    );
+
+    let (result, _, _) = run_release_pr_merged(&event).await;
+
+    assert!(
+        matches!(result, Err(CoreError::InvalidInput { .. })),
+        "got {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_handle_release_pr_merged_fork_payload_creates_no_tag_or_release() {
+    let event = release_pr_merged_event_with_repos(
+        serde_json::json!({ "full_name": "evil/app", "fork": true }),
+        serde_json::json!({ "full_name": "acme/app" }),
+    );
+
+    let (_, github, _) = run_release_pr_merged(&event).await;
+
+    assert!(github.created_releases().await.is_empty());
+    assert!(
+        !github.call_log().await.contains(&"create_tag"),
+        "no tag may be created for a fork payload"
+    );
+    assert!(!github.call_log().await.contains(&"create_release"));
+}
+
+#[tokio::test]
+async fn test_handle_release_pr_merged_fork_payload_dispatches_no_release_created_notification() {
+    let event = release_pr_merged_event_with_repos(
+        serde_json::json!({ "full_name": "evil/app", "fork": true }),
+        serde_json::json!({ "full_name": "acme/app" }),
+    );
+
+    let (_, _, spy) = run_release_pr_merged(&event).await;
+
+    let released = spy
+        .webhook_calls()
+        .await
+        .iter()
+        .filter(|c| c.2.get("event").and_then(serde_json::Value::as_str) == Some("release_created"))
+        .count();
+    assert_eq!(released, 0);
+}
+
+#[tokio::test]
+async fn test_handle_release_pr_merged_null_head_repo_is_rejected_without_release() {
+    let event = release_pr_merged_event_with_repos(
+        serde_json::Value::Null,
+        serde_json::json!({ "full_name": "acme/app" }),
+    );
+
+    let (result, github, _) = run_release_pr_merged(&event).await;
+
+    assert!(result.is_err());
+    assert!(github.created_releases().await.is_empty());
+}
+
+#[tokio::test]
+async fn test_handle_release_pr_merged_same_name_different_repo_ids_is_rejected() {
+    let event = release_pr_merged_event_with_repos(
+        serde_json::json!({ "full_name": "acme/app", "id": 111 }),
+        serde_json::json!({ "full_name": "acme/app", "id": 222 }),
+    );
+
+    let (result, github, _) = run_release_pr_merged(&event).await;
+
+    assert!(result.is_err());
+    assert!(github.created_releases().await.is_empty());
+}
+
+#[tokio::test]
+async fn test_handle_release_pr_merged_same_repo_payload_with_ids_still_creates_release() {
+    let event = release_pr_merged_event_with_repos(
+        serde_json::json!({ "full_name": "acme/app", "id": 111 }),
+        serde_json::json!({ "full_name": "acme/app", "id": 111 }),
+    );
+
+    let (result, github, _) = run_release_pr_merged(&event).await;
+
+    result.expect("same-repo release PR must be automated");
+    assert_eq!(github.created_releases().await.len(), 1);
 }

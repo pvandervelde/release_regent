@@ -206,8 +206,10 @@ impl<'a, G: GitHubOperations + Send + Sync> ReleaseAutomator<'a, G> {
     ///
     /// # Errors
     ///
-    /// - [`CoreError::InvalidInput`] — branch name cannot be parsed as a
-    ///   semantic version, or the payload is missing required fields.
+    /// - [`CoreError::InvalidInput`] — the PR head repository is not the base
+    ///   repository (fork PR) or repository information is missing, the branch
+    ///   name cannot be parsed as a semantic version, or the payload is missing
+    ///   required fields.
     /// - [`CoreError::GitHub`] — a GitHub API call failed for a non-idempotent
     ///   reason.
     #[tracing::instrument(skip(self, event), fields(owner, repo, correlation_id))]
@@ -218,6 +220,30 @@ impl<'a, G: GitHubOperations + Send + Sync> ReleaseAutomator<'a, G> {
         event: &ProcessingEvent,
         correlation_id: &str,
     ) -> CoreResult<AutomatorResult> {
+        // Defence in depth (#222): the event classifier and the event loop
+        // already refuse fork PRs, but `automate` creates a tag and a release
+        // and deletes a branch, so it re-verifies that the PR head lives in the
+        // base repository before doing anything else. Fails closed on missing
+        // repository information.
+        //
+        // Deliberately NOT requiring `is_release_pr_branch` here: a merged
+        // release PR may legitimately be recognised through the title/body
+        // fallback in `extract_version_from_pr` (e.g. a renamed branch), and
+        // the repository-identity check is what guards against forged inputs.
+        if let Err(rejection) = payload_release_pr_head_repo_rejection(&event.payload) {
+            warn!(
+                owner,
+                repo,
+                reason = ?rejection,
+                correlation_id,
+                "Refusing to automate release: PR head is not in the base repository"
+            );
+            return Err(CoreError::invalid_input(
+                "payload",
+                crate::FORK_PAYLOAD_REJECTED,
+            ));
+        }
+
         let (branch, merge_sha, pr_body, pr_title) = extract_payload_fields(event)?;
         let version = extract_version_from_pr(
             &branch,
@@ -680,6 +706,168 @@ fn find_version_token(text: &str, require_v_prefix: bool) -> Option<SemanticVers
 pub fn is_release_pr_branch(branch: &str, branch_prefix: &str, version_prefix: &str) -> bool {
     let prefix = format!("{branch_prefix}/{version_prefix}");
     branch.starts_with(&prefix)
+}
+
+/// Why a pull request was rejected as a release-PR candidate by the
+/// head-repository check.
+///
+/// Returned by [`release_pr_head_repo_rejection`] and
+/// [`payload_release_pr_head_repo_rejection`]. The `Display` form is a short,
+/// stable, log-friendly reason string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeadRepoRejection {
+    /// The head repository's `full_name` differs from the base repository's
+    /// `full_name`: the PR comes from a fork (or any other foreign repository).
+    ForeignHeadRepository {
+        /// Full name of the head repository.
+        head: String,
+        /// Full name of the base repository.
+        base: String,
+    },
+    /// The head or base repository information is absent or empty (for
+    /// example the fork was deleted, or the payload is malformed). The check
+    /// fails closed.
+    MissingRepositoryInfo,
+}
+
+impl std::fmt::Display for HeadRepoRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ForeignHeadRepository { head, base } => write!(
+                f,
+                "head repository `{head}` differs from base repository `{base}` (fork pull request)"
+            ),
+            Self::MissingRepositoryInfo => {
+                write!(f, "head or base repository information is missing")
+            }
+        }
+    }
+}
+
+/// Compare head and base repository identity.
+///
+/// Full names are always required and compared case-insensitively. Numeric
+/// repository ids (stable across renames and not reusable by another
+/// repository) are compared in addition when available:
+///
+/// - an id that is present but `0` is treated as malformed and rejected with
+///   [`HeadRepoRejection::MissingRepositoryInfo`];
+/// - when both ids are present and differ the PR is rejected with
+///   [`HeadRepoRejection::ForeignHeadRepository`], even if the names match
+///   (for example a recreated or renamed-over repository);
+/// - when either id is absent the comparison falls back to the full names only.
+fn compare_head_and_base_repo(
+    head_full_name: Option<&str>,
+    base_full_name: Option<&str>,
+    head_id: Option<u64>,
+    base_id: Option<u64>,
+) -> Result<(), HeadRepoRejection> {
+    match (head_full_name, base_full_name) {
+        (Some(head), Some(base)) if !head.is_empty() && !base.is_empty() => {
+            if head_id == Some(0) || base_id == Some(0) {
+                return Err(HeadRepoRejection::MissingRepositoryInfo);
+            }
+            if let (Some(h), Some(b)) = (head_id, base_id) {
+                if h != b {
+                    return Err(HeadRepoRejection::ForeignHeadRepository {
+                        head: head.to_string(),
+                        base: base.to_string(),
+                    });
+                }
+            }
+            // GitHub repository names are case-insensitive.
+            if head.eq_ignore_ascii_case(base) {
+                Ok(())
+            } else {
+                Err(HeadRepoRejection::ForeignHeadRepository {
+                    head: head.to_string(),
+                    base: base.to_string(),
+                })
+            }
+        }
+        _ => Err(HeadRepoRejection::MissingRepositoryInfo),
+    }
+}
+
+/// Check that a pull request's head branch lives in the **base repository**.
+///
+/// A release PR is only ever created by Release Regent itself, on a branch in
+/// the base repository. A pull request from a fork can carry any head ref name
+/// (including `release/v9.0.0`) while bypassing every branch ruleset of the
+/// base repository, so a head ref matching the release pattern is only
+/// meaningful when the head repository is the base repository.
+///
+/// Returns `Ok(())` when `head.repo.full_name == base.repo.full_name`
+/// (case-insensitive). Fails closed: empty/missing repository information is
+/// rejected.
+///
+/// When both repositories carry a non-zero numeric `id` the ids are compared as
+/// well and must be equal (the full names must match in every case). An id of
+/// `0` is treated as "unknown" on this path (test doubles and some providers do
+/// not populate it) and falls back to the full-name comparison. The payload
+/// path ([`payload_release_pr_head_repo_rejection`]) instead rejects `0`.
+///
+/// The `fork` flag of the head repository is deliberately **not** used on its
+/// own: a base repository that is itself a fork would then reject all of its
+/// own release PRs. The full-name comparison already rejects every
+/// cross-repository (fork) pull request.
+///
+/// # Errors
+///
+/// Returns a [`HeadRepoRejection`] describing why the PR is not eligible.
+pub fn release_pr_head_repo_rejection(
+    pr: &crate::traits::github_operations::PullRequest,
+) -> Result<(), HeadRepoRejection> {
+    let known_id = |id: u64| (id != 0).then_some(id);
+    compare_head_and_base_repo(
+        Some(pr.head.repo.full_name.as_str()),
+        Some(pr.base.repo.full_name.as_str()),
+        known_id(pr.head.repo.id),
+        known_id(pr.base.repo.id),
+    )
+}
+
+/// Same check as [`release_pr_head_repo_rejection`] but for a raw webhook
+/// payload, using `pull_request.head.repo.full_name` and
+/// `pull_request.base.repo.full_name`.
+///
+/// A `null` `head.repo` (deleted fork) is rejected (fails closed). When both
+/// `head.repo.id` and `base.repo.id` are present they must be equal. An `id`
+/// key that is present but is not a positive `u64` (a string, float, negative
+/// number, `null`, bool, array, object, or `0`) is rejected as
+/// [`HeadRepoRejection::MissingRepositoryInfo`] (malformed). Only a truly
+/// absent `id` key falls back to the full names alone.
+///
+/// Unlike the struct path ([`release_pr_head_repo_rejection`]), where an id of
+/// `0` means "unknown" because test doubles do not populate it, this payload
+/// path rejects `0` as malformed: real webhook payloads never carry it.
+///
+/// # Errors
+///
+/// Returns a [`HeadRepoRejection`] describing why the PR is not eligible.
+pub fn payload_release_pr_head_repo_rejection(
+    payload: &serde_json::Value,
+) -> Result<(), HeadRepoRejection> {
+    // `None` = key absent (fall back to names); `Some(Err)` = present but not a u64.
+    let repo_id = |pointer: &str| -> Result<Option<u64>, HeadRepoRejection> {
+        payload.pointer(pointer).map_or(Ok(None), |v| {
+            v.as_u64()
+                .map(Some)
+                .ok_or(HeadRepoRejection::MissingRepositoryInfo)
+        })
+    };
+    let head_id = repo_id("/pull_request/head/repo/id")?;
+    let base_id = repo_id("/pull_request/base/repo/id")?;
+    compare_head_and_base_repo(
+        payload
+            .pointer("/pull_request/head/repo/full_name")
+            .and_then(serde_json::Value::as_str),
+        payload
+            .pointer("/pull_request/base/repo/full_name")
+            .and_then(serde_json::Value::as_str),
+        head_id,
+        base_id,
+    )
 }
 
 #[cfg(test)]

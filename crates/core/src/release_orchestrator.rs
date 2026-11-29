@@ -559,6 +559,25 @@ impl<'a, G: GitHubOperations> ReleaseOrchestrator<'a, G> {
         // rather than whatever GitHub happens to return first.
         let best = prs
             .into_iter()
+            .filter(|pr| {
+                // Only a head branch in the base repository can be a release PR;
+                // a fork PR with a matching ref name must never be adopted (it
+                // could suppress or hijack the real release PR).
+                match crate::release_automator::release_pr_head_repo_rejection(pr) {
+                    Ok(()) => true,
+                    Err(reason) => {
+                        if self.parse_version_from_branch(&pr.head.ref_name).is_some() {
+                            info!(
+                                pr_number = pr.number,
+                                head_ref = %pr.head.ref_name,
+                                reason = ?reason,
+                                "Ignoring release branch pattern match: PR head is not in the base repository"
+                            );
+                        }
+                        false
+                    }
+                }
+            })
             .filter_map(|pr| {
                 self.parse_version_from_branch(&pr.head.ref_name)
                     .map(|version| (pr, version))

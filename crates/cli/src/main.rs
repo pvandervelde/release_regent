@@ -503,13 +503,24 @@ fn generate_sample_webhook() -> String {
             "body": "This PR adds a new feature to the application.\n\n## Changes\n- Added feature X\n- Updated documentation",
             "merged": true,
             "merge_commit_sha": "abc123def456789",
+            // `head.repo` and `base.repo` must both carry the same `full_name`:
+            // Release Regent ignores pull requests whose head is not in the base
+            // repository (fork PRs).
             "base": {
                 "ref": "main",
-                "sha": "def456789abc123"
+                "sha": "def456789abc123",
+                "repo": {
+                    "id": 987_654_321,
+                    "full_name": "owner/test-repo"
+                }
             },
             "head": {
                 "ref": "feature/new-feature",
-                "sha": "789abc123def456"
+                "sha": "789abc123def456",
+                "repo": {
+                    "id": 987_654_321,
+                    "full_name": "owner/test-repo"
+                }
             }
         },
         "repository": {

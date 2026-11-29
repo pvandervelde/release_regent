@@ -450,7 +450,17 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
             .await?;
         let branch_prefix = &self.config.orchestrator_config.branch_prefix;
         let release_head_prefix = format!("{branch_prefix}/v");
-        if !pr.head.ref_name.starts_with(&release_head_prefix) {
+        let head_repo_check = crate::release_automator::release_pr_head_repo_rejection(&pr);
+        if let Err(reason) = &head_repo_check {
+            warn!(
+                pr_number,
+                head_branch = %pr.head.ref_name,
+                reason = ?reason,
+                correlation_id,
+                "!set-version: ignoring release branch pattern match: PR head is not in the base repository"
+            );
+        }
+        if !pr.head.ref_name.starts_with(&release_head_prefix) || head_repo_check.is_err() {
             let rejection = format!(
                 "⚠️ **Release Regent**: `!set-version` must be posted on the active \
                  release PR (branch `{branch_prefix}/v*`). Please re-post this \
