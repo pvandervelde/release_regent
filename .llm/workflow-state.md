@@ -5,7 +5,7 @@
 **Domain:** Backend (Rust)
 **Criticality:** api-boundary / security-sensitive
 **Branch:** feat/verify-pr-author (given by caller)
-**Current Phase:** DONE (PR not opened, by request)
+**Current Phase:** DONE (branch not pushed, PR not opened)
 
 ## Standards
 - Rust, cargo test; production quality, no TODOs; full rustdoc; LF line endings
@@ -49,3 +49,8 @@ None
 ### VERIFY - complete
 - Verdict: CONDITIONAL PASS; only gap was CRLF->LF rewrite of crates/testing/src/mocks/github_operations_tests.rs, restored (23782f3; diff vs master +111/-0)
 - Pre-existing: clippy -D warnings in release-regent-core fails identically on master (28 result_large_err + 1 collapsible_match)
+
+### SECURITY M1 follow-up - complete
+- Fixed: status comment, queued-release annotation, merged-PR route and batch refresh now require the bot author (helper bot_authored_release_prs; bot login resolved at most once per classification; fail closed). Commits: tests 241600e, fixtures 3b120fd, fix d644b13, docs 3975e7f.
+- cargo test --workspace: 1305 passed, 0 failed, 22 ignored; cargo fmt --check clean
+- Push / PR: not yet done (push was blocked by the permission system; awaiting user)
