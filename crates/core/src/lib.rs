@@ -232,7 +232,7 @@ pub use traits::{ConfigurationProvider, GitHubOperations, GitOperations, Version
 /// Repository names from the payload are attacker-controlled, so they are kept
 /// out of the error text and only appear in the structured log.
 pub(crate) const FORK_PAYLOAD_REJECTED: &str =
-    "pull request head repository is not the base repository";
+    "pull request head repository is not the base repository (see docs/user/reference/cli.md, \"Custom event files\")";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MergedPullRequestHandler — event handler trait
