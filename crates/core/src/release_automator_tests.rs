@@ -43,6 +43,12 @@ struct TestState {
     deleted_branches: Vec<String>,
     /// Sequential release ID counter.
     next_release_id: u64,
+    /// Bot login returned by `get_app_bot_login` (`None` = `release-regent[bot]`).
+    bot_login: Option<String>,
+    /// Whether `get_app_bot_login` should fail.
+    bot_login_error: bool,
+    /// Number of `get_app_bot_login` calls.
+    bot_login_calls: u32,
 }
 
 #[derive(Clone)]
@@ -70,6 +76,22 @@ impl TestGitHub {
     async fn with_create_tag_github_error(self) -> Self {
         self.state.lock().await.create_tag_github_error = true;
         self
+    }
+
+    /// Customise the bot login returned by `get_app_bot_login`.
+    async fn with_bot_login(self, login: &str) -> Self {
+        self.state.lock().await.bot_login = Some(login.to_string());
+        self
+    }
+
+    /// Make `get_app_bot_login` fail.
+    async fn with_bot_login_error(self) -> Self {
+        self.state.lock().await.bot_login_error = true;
+        self
+    }
+
+    async fn bot_login_calls(&self) -> u32 {
+        self.state.lock().await.bot_login_calls
     }
 
     /// Make `create_release` fail.
@@ -460,6 +482,18 @@ impl GitHubOperations for TestGitHub {
         Ok(vec![])
     }
 
+    async fn get_app_bot_login(&self) -> CoreResult<String> {
+        let mut st = self.state.lock().await;
+        st.bot_login_calls += 1;
+        if st.bot_login_error {
+            return Err(CoreError::network("bot login lookup failed"));
+        }
+        Ok(st
+            .bot_login
+            .clone()
+            .unwrap_or_else(|| "release-regent[bot]".to_string()))
+    }
+
     async fn get_installation_id_for_repo(&self, _owner: &str, _repo: &str) -> CoreResult<u64> {
         Ok(0)
     }
@@ -592,6 +626,7 @@ fn make_release_pr_event(branch: &str, merge_sha: &str, body: &str) -> Processin
                 "sha": merge_sha,
                 "repo": { "full_name": "testorg/testrepo" }
             },
+            "user": { "login": "release-regent[bot]" },
             "base": { "ref": "main", "repo": { "full_name": "testorg/testrepo" } },
             "merge_commit_sha": merge_sha,
             "body": body
@@ -696,6 +731,7 @@ fn make_release_pr_event_with_title(
                 "sha": merge_sha,
                 "repo": { "full_name": "testorg/testrepo" }
             },
+            "user": { "login": "release-regent[bot]" },
             "base": { "ref": "main", "repo": { "full_name": "testorg/testrepo" } },
             "merge_commit_sha": merge_sha,
             "body": body
@@ -1273,6 +1309,7 @@ async fn test_automate_fallback_sha_used_when_merge_commit_sha_absent() {
                     "sha": "cafebabe1234567890cafebabe1234567890abcd",
                     "repo": { "full_name": "testorg/testrepo" }
                 },
+                "user": { "login": "release-regent[bot]" },
                 "base": { "ref": "main", "repo": { "full_name": "testorg/testrepo" } },
                 "body": ""
             }
@@ -1718,6 +1755,7 @@ mod head_repo_rejection {
     fn payload(head: serde_json::Value, base: serde_json::Value) -> serde_json::Value {
         json!({ "pull_request": {
             "head": { "ref": "release/v9.0.0", "repo": head },
+            "user": { "login": "release-regent[bot]" },
             "base": { "ref": "main", "repo": base },
         }})
     }
@@ -1857,6 +1895,7 @@ mod head_repo_identity {
     ) -> serde_json::Value {
         json!({ "pull_request": {
             "head": { "ref": "release/v9.0.0", "repo": { "full_name": head_name, "id": head_id } },
+            "user": { "login": "release-regent[bot]" },
             "base": { "ref": "main", "repo": { "full_name": base_name, "id": base_id } },
         }})
     }
@@ -1908,10 +1947,12 @@ mod head_repo_identity {
     fn payload_without_ids_falls_back_to_name_comparison() {
         let ok = json!({ "pull_request": {
             "head": { "repo": { "full_name": "acme/app" } },
+            "user": { "login": "release-regent[bot]" },
             "base": { "repo": { "full_name": "acme/app" } },
         }});
         let bad = json!({ "pull_request": {
             "head": { "repo": { "full_name": "evil/app" } },
+            "user": { "login": "release-regent[bot]" },
             "base": { "repo": { "full_name": "acme/app" } },
         }});
         assert_eq!(payload_release_pr_head_repo_rejection(&ok), Ok(()));
@@ -2003,6 +2044,7 @@ mod head_repo_adversarial {
     fn payload(head: Value, base: Value) -> Value {
         json!({ "pull_request": {
             "head": { "ref": "release/v9.0.0", "repo": head },
+            "user": { "login": "release-regent[bot]" },
             "base": { "ref": "main", "repo": base },
         }})
     }
@@ -2440,5 +2482,832 @@ mod automate_fork_rejection {
             github.deleted_branches().await,
             vec!["release/v1.2.3".to_string()]
         );
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Author verification (#223): pure functions
+// ─────────────────────────────────────────────────────────────────────────────
+
+mod author_rejection {
+    use crate::release_automator::{
+        payload_release_pr_author_rejection, release_pr_author_rejection, AuthorRejection,
+    };
+    use crate::traits::github_operations::{GitUser, PullRequest, PullRequestBranch, Repository};
+    use serde_json::json;
+
+    const BOT: &str = "release-regent[bot]";
+
+    fn repo() -> Repository {
+        Repository {
+            id: 1,
+            name: "app".into(),
+            full_name: "acme/app".into(),
+            owner: "acme".into(),
+            description: None,
+            private: false,
+            default_branch: "main".into(),
+            clone_url: String::new(),
+            ssh_url: String::new(),
+            homepage: None,
+        }
+    }
+
+    fn pr_by(login: Option<&str>) -> PullRequest {
+        let now = chrono::Utc::now();
+        let branch = |r: &str| PullRequestBranch {
+            ref_name: r.into(),
+            repo: repo(),
+            sha: "abc".into(),
+        };
+        PullRequest {
+            base: branch("main"),
+            body: None,
+            created_at: now,
+            draft: false,
+            head: branch("release/v1.0.0"),
+            merged_at: None,
+            number: 1,
+            state: "open".into(),
+            title: "t".into(),
+            updated_at: now,
+            user: GitUser {
+                name: "n".into(),
+                email: "e@example.com".into(),
+                login: login.map(str::to_string),
+            },
+        }
+    }
+
+    fn payload_by(login: serde_json::Value) -> serde_json::Value {
+        json!({ "pull_request": { "user": { "login": login } } })
+    }
+
+    fn foreign(actual: &str, expected: &str) -> Result<(), AuthorRejection> {
+        Err(AuthorRejection::ForeignAuthor {
+            actual: actual.into(),
+            expected: expected.into(),
+        })
+    }
+
+    // ── payload ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn payload_bot_author_is_accepted() {
+        assert_eq!(
+            payload_release_pr_author_rejection(&payload_by(json!(BOT)), BOT),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn payload_accepts_a_custom_slug_when_it_matches_expected() {
+        assert_eq!(
+            payload_release_pr_author_rejection(
+                &payload_by(json!("my-regent[bot]")),
+                "my-regent[bot]"
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn payload_default_bot_is_rejected_when_expected_is_a_custom_slug() {
+        assert_eq!(
+            payload_release_pr_author_rejection(&payload_by(json!(BOT)), "my-regent[bot]"),
+            foreign(BOT, "my-regent[bot]")
+        );
+    }
+
+    #[test]
+    fn payload_comparison_is_ascii_case_insensitive() {
+        assert_eq!(
+            payload_release_pr_author_rejection(&payload_by(json!("Release-Regent[BOT]")), BOT),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn payload_other_user_is_rejected_with_both_logins() {
+        assert_eq!(
+            payload_release_pr_author_rejection(&payload_by(json!("octocat")), BOT),
+            foreign("octocat", BOT)
+        );
+    }
+
+    #[test]
+    fn payload_another_bot_is_rejected() {
+        assert_eq!(
+            payload_release_pr_author_rejection(&payload_by(json!("dependabot[bot]")), BOT),
+            foreign("dependabot[bot]", BOT)
+        );
+    }
+
+    #[test]
+    fn payload_human_with_slug_name_but_no_bot_suffix_is_rejected() {
+        assert_eq!(
+            payload_release_pr_author_rejection(&payload_by(json!("release-regent")), BOT),
+            foreign("release-regent", BOT)
+        );
+    }
+
+    #[test]
+    fn payload_login_that_prefixes_expected_is_rejected() {
+        assert!(
+            payload_release_pr_author_rejection(&payload_by(json!("release-regent[bot")), BOT)
+                .is_err()
+        );
+        assert!(payload_release_pr_author_rejection(&payload_by(json!("release")), BOT).is_err());
+    }
+
+    #[test]
+    fn payload_login_that_extends_expected_is_rejected() {
+        for l in [
+            "release-regent[bot]x",
+            "xrelease-regent[bot]",
+            "evil-release-regent[bot]",
+            "release-regent[bot][bot]",
+            "release-regent[bot]-fork",
+        ] {
+            assert!(
+                payload_release_pr_author_rejection(&payload_by(json!(l)), BOT).is_err(),
+                "{l} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn payload_login_containing_expected_is_rejected() {
+        assert!(payload_release_pr_author_rejection(
+            &payload_by(json!("a-release-regent[bot]-b")),
+            BOT
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn payload_whitespace_padded_login_is_rejected() {
+        for l in [
+            " release-regent[bot]",
+            "release-regent[bot] ",
+            "release-regent[bot]\n",
+            "\trelease-regent[bot]",
+            "release-regent [bot]",
+            "release-regent[bot]\u{a0}",
+        ] {
+            assert!(
+                payload_release_pr_author_rejection(&payload_by(json!(l)), BOT).is_err(),
+                "{l:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn payload_whitespace_padded_expected_does_not_match_clean_login() {
+        assert!(payload_release_pr_author_rejection(
+            &payload_by(json!(BOT)),
+            " release-regent[bot]"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn payload_unicode_lookalikes_are_rejected() {
+        for l in [
+            "release-regent[bot]\u{200b}",
+            "r\u{435}lease-regent[bot]",
+            "release\u{2010}regent[bot]",
+            "release-regent\u{ff3b}bot\u{ff3d}",
+        ] {
+            assert!(
+                payload_release_pr_author_rejection(&payload_by(json!(l)), BOT).is_err(),
+                "{l:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn payload_kelvin_sign_does_not_fold_to_ascii_k() {
+        // Only ASCII case folding is allowed.
+        assert!(
+            payload_release_pr_author_rejection(&payload_by(json!("\u{212a}")), "k").is_err()
+        );
+    }
+
+    #[test]
+    fn payload_missing_user_fails_closed() {
+        assert_eq!(
+            payload_release_pr_author_rejection(&json!({ "pull_request": {} }), BOT),
+            Err(AuthorRejection::MissingAuthorInfo)
+        );
+        assert_eq!(
+            payload_release_pr_author_rejection(&json!({}), BOT),
+            Err(AuthorRejection::MissingAuthorInfo)
+        );
+    }
+
+    #[test]
+    fn payload_null_user_fails_closed() {
+        assert_eq!(
+            payload_release_pr_author_rejection(&json!({ "pull_request": { "user": null } }), BOT),
+            Err(AuthorRejection::MissingAuthorInfo)
+        );
+    }
+
+    #[test]
+    fn payload_user_without_login_fails_closed() {
+        assert_eq!(
+            payload_release_pr_author_rejection(&json!({ "pull_request": { "user": {} } }), BOT),
+            Err(AuthorRejection::MissingAuthorInfo)
+        );
+    }
+
+    #[test]
+    fn payload_null_login_fails_closed() {
+        assert_eq!(
+            payload_release_pr_author_rejection(&payload_by(json!(null)), BOT),
+            Err(AuthorRejection::MissingAuthorInfo)
+        );
+    }
+
+    #[test]
+    fn payload_non_string_login_fails_closed() {
+        for v in [
+            json!(42),
+            json!(true),
+            json!([BOT]),
+            json!({ "login": BOT }),
+            json!(1.5),
+        ] {
+            assert_eq!(
+                payload_release_pr_author_rejection(&payload_by(v.clone()), BOT),
+                Err(AuthorRejection::MissingAuthorInfo),
+                "{v} must fail closed"
+            );
+        }
+    }
+
+    #[test]
+    fn payload_empty_login_fails_closed() {
+        assert_eq!(
+            payload_release_pr_author_rejection(&payload_by(json!("")), BOT),
+            Err(AuthorRejection::MissingAuthorInfo)
+        );
+    }
+
+    #[test]
+    fn payload_empty_expected_never_matches_even_an_empty_login() {
+        assert!(payload_release_pr_author_rejection(&payload_by(json!("")), "").is_err());
+        assert!(payload_release_pr_author_rejection(&payload_by(json!(BOT)), "").is_err());
+        assert!(payload_release_pr_author_rejection(&payload_by(json!(null)), "").is_err());
+    }
+
+    #[test]
+    fn payload_empty_expected_with_real_login_is_missing_info() {
+        assert_eq!(
+            payload_release_pr_author_rejection(&payload_by(json!("octocat")), ""),
+            Err(AuthorRejection::MissingAuthorInfo)
+        );
+    }
+
+    #[test]
+    fn payload_other_bot_fields_are_not_used_as_author() {
+        let p = json!({
+            "sender": { "login": BOT },
+            "user": { "login": BOT },
+            "pull_request": { "merged_by": { "login": BOT }, "head": { "user": { "login": BOT } } }
+        });
+        assert_eq!(
+            payload_release_pr_author_rejection(&p, BOT),
+            Err(AuthorRejection::MissingAuthorInfo)
+        );
+    }
+
+    #[test]
+    fn payload_very_long_login_is_rejected_without_panic() {
+        let long = "a".repeat(1_000_000);
+        assert!(payload_release_pr_author_rejection(&payload_by(json!(long)), BOT).is_err());
+    }
+
+    #[test]
+    fn payload_very_long_matching_login_is_accepted() {
+        let long = format!("{}[bot]", "a".repeat(100_000));
+        assert_eq!(
+            payload_release_pr_author_rejection(&payload_by(json!(long.clone())), &long),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn payload_very_long_login_differing_in_last_char_is_rejected() {
+        let a = format!("{}x", "a".repeat(100_000));
+        let b = format!("{}y", "a".repeat(100_000));
+        assert!(payload_release_pr_author_rejection(&payload_by(json!(a)), &b).is_err());
+    }
+
+    // ── struct ───────────────────────────────────────────────────────────
+
+    #[test]
+    fn pr_bot_author_is_accepted() {
+        assert_eq!(release_pr_author_rejection(&pr_by(Some(BOT)), BOT), Ok(()));
+    }
+
+    #[test]
+    fn pr_comparison_is_ascii_case_insensitive() {
+        assert_eq!(
+            release_pr_author_rejection(&pr_by(Some("RELEASE-REGENT[bot]")), BOT),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn pr_other_user_is_rejected_with_both_logins() {
+        assert_eq!(
+            release_pr_author_rejection(&pr_by(Some("octocat")), BOT),
+            foreign("octocat", BOT)
+        );
+    }
+
+    #[test]
+    fn pr_human_with_slug_name_but_no_bot_suffix_is_rejected() {
+        assert!(release_pr_author_rejection(&pr_by(Some("release-regent")), BOT).is_err());
+    }
+
+    #[test]
+    fn pr_prefix_suffix_and_whitespace_variants_are_rejected() {
+        for l in [
+            "release-regent[bot",
+            "release-regent[bot]x",
+            " release-regent[bot]",
+            "release-regent[bot] ",
+        ] {
+            assert!(
+                release_pr_author_rejection(&pr_by(Some(l)), BOT).is_err(),
+                "{l:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pr_missing_login_fails_closed() {
+        assert_eq!(
+            release_pr_author_rejection(&pr_by(None), BOT),
+            Err(AuthorRejection::MissingAuthorInfo)
+        );
+    }
+
+    #[test]
+    fn pr_empty_login_fails_closed() {
+        assert_eq!(
+            release_pr_author_rejection(&pr_by(Some("")), BOT),
+            Err(AuthorRejection::MissingAuthorInfo)
+        );
+    }
+
+    #[test]
+    fn pr_empty_expected_fails_closed() {
+        assert!(release_pr_author_rejection(&pr_by(Some(BOT)), "").is_err());
+        assert!(release_pr_author_rejection(&pr_by(Some("")), "").is_err());
+        assert!(release_pr_author_rejection(&pr_by(None), "").is_err());
+    }
+
+    #[test]
+    fn pr_name_field_is_not_used_as_the_login() {
+        let mut pr = pr_by(Some("octocat"));
+        pr.user.name = BOT.into();
+        assert!(release_pr_author_rejection(&pr, BOT).is_err());
+    }
+
+    // ── Display ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn display_foreign_author_names_both_logins() {
+        let text = AuthorRejection::ForeignAuthor {
+            actual: "octocat".into(),
+            expected: BOT.into(),
+        }
+        .to_string();
+        assert!(text.contains("octocat"), "{text}");
+        assert!(text.contains(BOT), "{text}");
+    }
+
+    #[test]
+    fn display_missing_info_is_short_and_distinct_from_foreign() {
+        let missing = AuthorRejection::MissingAuthorInfo.to_string();
+        let foreign = AuthorRejection::ForeignAuthor {
+            actual: "a".into(),
+            expected: "b".into(),
+        }
+        .to_string();
+        assert!(!missing.is_empty());
+        assert!(missing.len() < 120, "{missing}");
+        assert_ne!(missing, foreign);
+        assert!(!missing.contains('\n'));
+    }
+
+    #[test]
+    fn display_does_not_leak_more_than_login_names() {
+        let text = AuthorRejection::ForeignAuthor {
+            actual: "octocat".into(),
+            expected: BOT.into(),
+        }
+        .to_string();
+        let stripped = text.replace("octocat", "").replace(BOT, "");
+        assert!(!stripped.is_empty(), "display must carry explanatory text");
+        assert!(stripped.len() < 120, "{text}");
+    }
+
+    // ── proptest ─────────────────────────────────────────────────────────
+
+    mod props {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn identical_logins_always_accepted(login in "[A-Za-z0-9-]{1,30}\\[bot\\]") {
+                prop_assert_eq!(
+                    payload_release_pr_author_rejection(&payload_by(json!(login.clone())), &login),
+                    Ok(())
+                );
+            }
+
+            #[test]
+            fn ascii_case_variants_always_accepted(login in "[A-Za-z0-9-]{1,30}\\[bot\\]") {
+                prop_assert_eq!(
+                    payload_release_pr_author_rejection(
+                        &payload_by(json!(login.to_ascii_uppercase())),
+                        &login.to_ascii_lowercase()
+                    ),
+                    Ok(())
+                );
+            }
+
+            #[test]
+            fn acceptance_is_exactly_non_empty_ascii_case_insensitive_equality(
+                actual in ".{0,40}",
+                expected in ".{0,40}"
+            ) {
+                let accepted = payload_release_pr_author_rejection(
+                    &payload_by(json!(actual.clone())),
+                    &expected,
+                )
+                .is_ok();
+                let should_accept = !actual.is_empty()
+                    && !expected.is_empty()
+                    && actual.eq_ignore_ascii_case(&expected);
+                prop_assert_eq!(accepted, should_accept);
+            }
+
+            #[test]
+            fn padding_a_valid_login_is_always_rejected(
+                prefix in "[ \t\n]{0,3}",
+                suffix in "[ \t\n]{0,3}"
+            ) {
+                prop_assume!(!prefix.is_empty() || !suffix.is_empty());
+                let login = format!("{prefix}{BOT}{suffix}");
+                prop_assert!(
+                    payload_release_pr_author_rejection(&payload_by(json!(login)), BOT).is_err()
+                );
+            }
+
+            #[test]
+            fn extending_a_valid_login_is_always_rejected(extra in "[a-z0-9-]{1,10}") {
+                let after = format!("{BOT}{extra}");
+                let before = format!("{extra}{BOT}");
+                prop_assert!(
+                    payload_release_pr_author_rejection(&payload_by(json!(after)), BOT).is_err()
+                );
+                prop_assert!(
+                    payload_release_pr_author_rejection(&payload_by(json!(before)), BOT).is_err()
+                );
+            }
+
+            #[test]
+            fn payload_and_struct_checks_agree(actual in ".{0,30}", expected in ".{0,30}") {
+                let p = payload_release_pr_author_rejection(
+                    &payload_by(json!(actual.clone())),
+                    &expected,
+                );
+                let s = release_pr_author_rejection(&pr_by(Some(&actual)), &expected);
+                prop_assert_eq!(p, s);
+            }
+
+            #[test]
+            fn arbitrary_login_values_never_panic(s in ".{0,200}", e in ".{0,200}") {
+                let _ = payload_release_pr_author_rejection(&payload_by(json!(s.clone())), &e);
+                let _ = release_pr_author_rejection(&pr_by(Some(&s)), &e);
+            }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ReleaseAutomator::automate: author verification (#223)
+// ─────────────────────────────────────────────────────────────────────────────
+
+mod automate_author_rejection {
+    use super::*;
+
+    const SHA: &str = "deadbeef1234567890deadbeef1234567890abcd";
+
+    fn event_by(login: serde_json::Value) -> ProcessingEvent {
+        let mut event =
+            make_release_pr_event("release/v1.2.3", SHA, "## Changelog\n\n- feat: x\n");
+        event.payload["pull_request"]["user"] = serde_json::json!({ "login": login });
+        event
+    }
+
+    fn event_without_user() -> ProcessingEvent {
+        let mut event =
+            make_release_pr_event("release/v1.2.3", SHA, "## Changelog\n\n- feat: x\n");
+        event.payload["pull_request"]
+            .as_object_mut()
+            .unwrap()
+            .remove("user");
+        event
+    }
+
+    async fn assert_no_mutations(github: &TestGitHub) {
+        assert!(github.created_tags().await.is_empty(), "tag created");
+        assert!(
+            github.created_releases().await.is_empty(),
+            "release created"
+        );
+        assert!(
+            github.deleted_branches().await.is_empty(),
+            "branch deleted"
+        );
+    }
+
+    #[tokio::test]
+    async fn bot_authored_release_pr_is_still_automated() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let event = event_by(serde_json::json!("release-regent[bot]"));
+
+        automator
+            .automate("testorg", "testrepo", &event, "c")
+            .await
+            .expect("bot authored PR must be automated");
+
+        assert_eq!(github.created_tags().await.len(), 1);
+        assert_eq!(github.created_releases().await.len(), 1);
+        assert_eq!(
+            github.deleted_branches().await,
+            vec!["release/v1.2.3".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn bot_login_is_looked_up_from_the_app_not_hardcoded() {
+        let github = TestGitHub::new().with_bot_login("my-regent[bot]").await;
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let event = event_by(serde_json::json!("my-regent[bot]"));
+
+        automator
+            .automate("testorg", "testrepo", &event, "c")
+            .await
+            .expect("PR authored by the customised app bot must be automated");
+
+        assert_eq!(github.created_tags().await.len(), 1);
+        assert_eq!(github.bot_login_calls().await, 1);
+    }
+
+    #[tokio::test]
+    async fn default_bot_author_is_rejected_when_app_slug_is_customised() {
+        let github = TestGitHub::new().with_bot_login("my-regent[bot]").await;
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let event = event_by(serde_json::json!("release-regent[bot]"));
+
+        let result = automator.automate("testorg", "testrepo", &event, "c").await;
+
+        assert!(
+            matches!(result, Err(CoreError::InvalidInput { .. })),
+            "{result:?}"
+        );
+        assert_no_mutations(&github).await;
+    }
+
+    #[tokio::test]
+    async fn human_authored_release_pr_is_rejected_with_invalid_input() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let event = event_by(serde_json::json!("octocat"));
+
+        let err = automator
+            .automate("testorg", "testrepo", &event, "c")
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, CoreError::InvalidInput { .. }), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn rejection_names_the_payload_field_and_the_constant_text() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let event = event_by(serde_json::json!("octocat"));
+
+        let err = automator
+            .automate("testorg", "testrepo", &event, "c")
+            .await
+            .unwrap_err();
+
+        let text = err.to_string();
+        assert!(text.contains("payload"), "{text}");
+        assert!(text.contains(crate::AUTHOR_PAYLOAD_REJECTED), "{text}");
+    }
+
+    #[tokio::test]
+    async fn rejection_message_does_not_leak_logins() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let event = event_by(serde_json::json!("attacker-login"));
+
+        let err = automator
+            .automate("testorg", "testrepo", &event, "c")
+            .await
+            .unwrap_err();
+
+        let text = err.to_string();
+        assert!(text.contains(crate::AUTHOR_PAYLOAD_REJECTED), "{text}");
+        assert!(!text.contains("attacker-login"), "{text}");
+        assert!(!text.contains("release-regent[bot]"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn foreign_author_creates_no_tag_release_or_branch_deletion() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let event = event_by(serde_json::json!("octocat"));
+
+        let _ = automator.automate("testorg", "testrepo", &event, "c").await;
+
+        assert_no_mutations(&github).await;
+    }
+
+    #[tokio::test]
+    async fn slug_without_bot_suffix_is_rejected_without_mutations() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let event = event_by(serde_json::json!("release-regent"));
+
+        let result = automator.automate("testorg", "testrepo", &event, "c").await;
+
+        assert!(result.is_err());
+        assert_no_mutations(&github).await;
+    }
+
+    #[tokio::test]
+    async fn padded_bot_login_is_rejected_without_mutations() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let event = event_by(serde_json::json!("release-regent[bot] "));
+
+        let result = automator.automate("testorg", "testrepo", &event, "c").await;
+
+        assert!(result.is_err());
+        assert_no_mutations(&github).await;
+    }
+
+    #[tokio::test]
+    async fn missing_author_fails_closed_without_mutations() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+
+        let result = automator
+            .automate("testorg", "testrepo", &event_without_user(), "c")
+            .await;
+
+        assert!(
+            matches!(result, Err(CoreError::InvalidInput { .. })),
+            "{result:?}"
+        );
+        assert_no_mutations(&github).await;
+    }
+
+    #[tokio::test]
+    async fn null_non_string_and_empty_author_fail_closed_without_mutations() {
+        for v in [
+            serde_json::json!(null),
+            serde_json::json!(7),
+            serde_json::json!(""),
+        ] {
+            let github = TestGitHub::new();
+            let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+            let event = event_by(v.clone());
+
+            let result = automator.automate("testorg", "testrepo", &event, "c").await;
+
+            assert!(result.is_err(), "{v}");
+            assert_no_mutations(&github).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn bot_login_lookup_failure_fails_closed_without_mutations() {
+        let github = TestGitHub::new().with_bot_login_error().await;
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let event = event_by(serde_json::json!("release-regent[bot]"));
+
+        let result = automator.automate("testorg", "testrepo", &event, "c").await;
+
+        assert!(result.is_err(), "lookup failure must not allow the release");
+        assert_no_mutations(&github).await;
+    }
+
+    #[tokio::test]
+    async fn bot_login_lookup_failure_returns_the_lookup_error_not_invalid_input() {
+        let github = TestGitHub::new().with_bot_login_error().await;
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let event = event_by(serde_json::json!("release-regent[bot]"));
+
+        let err = automator
+            .automate("testorg", "testrepo", &event, "c")
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(err, CoreError::Network { .. }),
+            "lookup error must be propagated: {err:?}"
+        );
+        assert!(github.bot_login_calls().await >= 1);
+    }
+
+    #[tokio::test]
+    async fn fork_with_wrong_author_is_rejected_without_mutations() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let mut event = event_by(serde_json::json!("octocat"));
+        event.payload["pull_request"]["head"]["repo"] =
+            serde_json::json!({ "full_name": "evil/testrepo", "fork": true });
+
+        let result = automator.automate("testorg", "testrepo", &event, "c").await;
+
+        assert!(matches!(result, Err(CoreError::InvalidInput { .. })));
+        assert_no_mutations(&github).await;
+    }
+
+    #[tokio::test]
+    async fn fork_with_bot_author_is_still_rejected_by_the_fork_check() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let mut event = event_by(serde_json::json!("release-regent[bot]"));
+        event.payload["pull_request"]["head"]["repo"] =
+            serde_json::json!({ "full_name": "evil/testrepo", "fork": true });
+
+        let err = automator
+            .automate("testorg", "testrepo", &event, "c")
+            .await
+            .unwrap_err();
+
+        assert!(
+            err.to_string().contains(crate::FORK_PAYLOAD_REJECTED),
+            "{err}"
+        );
+        assert_no_mutations(&github).await;
+    }
+
+    #[tokio::test]
+    async fn same_repo_with_wrong_author_reports_the_author_text_not_the_fork_text() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let event = event_by(serde_json::json!("octocat"));
+
+        let err = automator
+            .automate("testorg", "testrepo", &event, "c")
+            .await
+            .unwrap_err();
+
+        let text = err.to_string();
+        assert!(!text.contains(crate::FORK_PAYLOAD_REJECTED), "{text}");
+        assert!(text.contains(crate::AUTHOR_PAYLOAD_REJECTED), "{text}");
+    }
+
+    #[tokio::test]
+    async fn rejected_author_does_not_prevent_a_later_legitimate_run() {
+        let github = TestGitHub::new();
+        let automator = ReleaseAutomator::new(AutomatorConfig::default(), &github);
+        let _ = automator
+            .automate(
+                "testorg",
+                "testrepo",
+                &event_by(serde_json::json!("octocat")),
+                "c",
+            )
+            .await;
+
+        automator
+            .automate(
+                "testorg",
+                "testrepo",
+                &event_by(serde_json::json!("release-regent[bot]")),
+                "c",
+            )
+            .await
+            .expect("legitimate run after a rejection must succeed");
+
+        assert_eq!(github.created_tags().await.len(), 1);
     }
 }

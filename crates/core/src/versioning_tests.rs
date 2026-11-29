@@ -1263,6 +1263,10 @@ mod cross_calculator_consistency {
         ) -> crate::CoreResult<Vec<crate::traits::github_operations::Issue>> {
             Ok(vec![])
         }
+        async fn get_app_bot_login(&self) -> crate::CoreResult<String> {
+            Ok("release-regent[bot]".to_string())
+        }
+
         async fn get_installation_id_for_repo(&self, _: &str, _: &str) -> crate::CoreResult<u64> {
             Ok(0)
         }

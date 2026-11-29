@@ -870,6 +870,53 @@ pub fn payload_release_pr_head_repo_rejection(
     )
 }
 
+/// Why a pull request was rejected by the author check (#223).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthorRejection {
+    /// Authored by someone other than the App's bot identity.
+    ForeignAuthor {
+        /// Login of the actual author.
+        actual: String,
+        /// Expected bot login.
+        expected: String,
+    },
+    /// Author login missing, empty or malformed; fails closed.
+    MissingAuthorInfo,
+}
+
+impl std::fmt::Display for AuthorRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ForeignAuthor { .. } => write!(f, "stub"),
+            Self::MissingAuthorInfo => write!(f, "stub"),
+        }
+    }
+}
+
+/// Check that a pull request was authored by `expected_login`.
+///
+/// # Errors
+///
+/// Returns an [`AuthorRejection`] when the author differs or is unknown.
+pub fn release_pr_author_rejection(
+    _pr: &crate::traits::github_operations::PullRequest,
+    _expected_login: &str,
+) -> Result<(), AuthorRejection> {
+    Ok(())
+}
+
+/// Payload variant of [`release_pr_author_rejection`] using `/pull_request/user/login`.
+///
+/// # Errors
+///
+/// Returns an [`AuthorRejection`] when the author differs or is unknown.
+pub fn payload_release_pr_author_rejection(
+    _payload: &serde_json::Value,
+    _expected_login: &str,
+) -> Result<(), AuthorRejection> {
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "release_automator_tests.rs"]
 mod tests;

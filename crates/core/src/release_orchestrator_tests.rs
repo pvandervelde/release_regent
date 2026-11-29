@@ -59,6 +59,12 @@ struct TestState {
     next_pr_number: u64,
     /// Whether `search_pull_requests` should return an error.
     search_error: bool,
+    /// Bot login returned by `get_app_bot_login` (`None` = `release-regent[bot]`).
+    bot_login: Option<String>,
+    /// Whether `get_app_bot_login` should fail.
+    bot_login_error: bool,
+    /// Number of `get_app_bot_login` calls.
+    bot_login_calls: u32,
 }
 
 #[derive(Clone, Default)]
@@ -86,6 +92,22 @@ impl TestGitHub {
     async fn with_next_create_branch_conflict(self) -> Self {
         self.state.lock().await.next_create_branch_conflict = true;
         self
+    }
+
+    /// Customise the bot login returned by `get_app_bot_login`.
+    async fn with_bot_login(self, login: &str) -> Self {
+        self.state.lock().await.bot_login = Some(login.to_string());
+        self
+    }
+
+    /// Make `get_app_bot_login` fail.
+    async fn with_bot_login_error(self) -> Self {
+        self.state.lock().await.bot_login_error = true;
+        self
+    }
+
+    async fn bot_login_calls(&self) -> u32 {
+        self.state.lock().await.bot_login_calls
     }
 
     async fn with_search_error(self) -> Self {
@@ -486,6 +508,18 @@ impl GitHubOperations for TestGitHub {
         Ok(vec![])
     }
 
+    async fn get_app_bot_login(&self) -> CoreResult<String> {
+        let mut st = self.state.lock().await;
+        st.bot_login_calls += 1;
+        if st.bot_login_error {
+            return Err(CoreError::network("bot login lookup failed"));
+        }
+        Ok(st
+            .bot_login
+            .clone()
+            .unwrap_or_else(|| "release-regent[bot]".to_string()))
+    }
+
     async fn get_installation_id_for_repo(&self, _owner: &str, _repo: &str) -> CoreResult<u64> {
         Ok(0)
     }
@@ -605,7 +639,7 @@ pub(super) fn stub_git_user() -> GitHubUser {
     GitHubUser {
         name: "test-user".to_string(),
         email: "test@example.com".to_string(),
-        login: Some("test-user".to_string()),
+        login: Some("release-regent[bot]".to_string()),
     }
 }
 
@@ -3282,4 +3316,247 @@ async fn test_orchestrate_ignores_fork_pr_with_release_branch_name() {
     let branches = github.created_branches().await;
     assert_eq!(branches.len(), 1);
     assert_eq!(branches[0].0, "release/v1.2.3");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Existing-release-PR lookup: author verification (#223)
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn pr_authored_by(mut pr: PullRequest, login: Option<&str>) -> PullRequest {
+    pr.user.login = login.map(str::to_string);
+    pr
+}
+
+async fn orchestrate_1_2_3(github: &TestGitHub) -> CoreResult<OrchestratorResult> {
+    let orchestrator = ReleaseOrchestrator::new(default_config(), github);
+    orchestrator
+        .orchestrate(
+            "testorg",
+            "testrepo",
+            &ver(1, 2, 3),
+            "- feat: add thing [abc1234567890123456789012345678901234567890]",
+            "main",
+            "sha001",
+            "corr-author",
+        )
+        .await
+}
+
+/// A same-repo `release/v*` PR opened by a human must not be adopted as the
+/// existing release PR even if it carries a higher version.
+#[tokio::test]
+async fn test_orchestrate_ignores_human_authored_release_pr() {
+    let pr = pr_authored_by(
+        make_open_release_pr(500, "release/v9.0.0", None),
+        Some("octocat"),
+    );
+    let github = TestGitHub::new().with_search_results(vec![pr]).await;
+
+    let result = orchestrate_1_2_3(&github)
+        .await
+        .expect("orchestrate should succeed");
+
+    assert!(
+        matches!(result, OrchestratorResult::Created { .. }),
+        "human-authored PR must be ignored; expected Created, got {result:?}"
+    );
+    let branches = github.created_branches().await;
+    assert_eq!(branches.len(), 1);
+    assert_eq!(branches[0].0, "release/v1.2.3");
+}
+
+/// A foreign-authored PR with the SAME version as the one being orchestrated
+/// must not turn the run into a no-op / update of the foreign PR.
+#[tokio::test]
+async fn test_orchestrate_same_version_human_pr_does_not_suppress_real_release_pr() {
+    let pr = pr_authored_by(
+        make_open_release_pr(501, "release/v1.2.3", None),
+        Some("octocat"),
+    );
+    let github = TestGitHub::new().with_search_results(vec![pr]).await;
+
+    let _ = orchestrate_1_2_3(&github).await;
+
+    assert!(
+        github.updated_prs().await.is_empty(),
+        "a foreign-authored PR must never be updated"
+    );
+}
+
+/// The foreign-authored PR must never be modified by the orchestrator.
+#[tokio::test]
+async fn test_orchestrate_never_updates_or_deletes_foreign_authored_pr() {
+    let pr = pr_authored_by(
+        make_open_release_pr(502, "release/v1.0.0", None),
+        Some("octocat"),
+    );
+    let github = TestGitHub::new().with_search_results(vec![pr]).await;
+
+    let _ = orchestrate_1_2_3(&github).await;
+
+    assert!(github.updated_prs().await.is_empty());
+    assert!(github.deleted_branches().await.is_empty());
+    assert!(github.force_updated_branches().await.is_empty());
+}
+
+/// A bot-authored release PR is still adopted: the legitimate flow must keep
+/// working.
+#[tokio::test]
+async fn test_orchestrate_adopts_bot_authored_release_pr() {
+    let pr = make_open_release_pr(503, "release/v1.2.3", None);
+    assert_eq!(pr.user.login.as_deref(), Some("release-regent[bot]"));
+    let github = TestGitHub::new().with_search_results(vec![pr]).await;
+
+    let result = orchestrate_1_2_3(&github).await;
+
+    assert!(
+        !matches!(result, Ok(OrchestratorResult::Created { .. })),
+        "bot-authored PR for the same version must be adopted (no new PR), got {result:?}"
+    );
+    assert!(github.created_prs().await.is_empty());
+    assert!(github.created_branches().await.is_empty());
+}
+
+/// The expected login comes from the App lookup, not from a hard-coded name.
+#[tokio::test]
+async fn test_orchestrate_uses_looked_up_bot_login_for_adoption() {
+    let custom = pr_authored_by(
+        make_open_release_pr(504, "release/v1.2.3", None),
+        Some("my-regent[bot]"),
+    );
+    let github = TestGitHub::new()
+        .with_bot_login("my-regent[bot]")
+        .await
+        .with_search_results(vec![custom])
+        .await;
+
+    let result = orchestrate_1_2_3(&github).await;
+
+    assert!(
+        !matches!(result, Ok(OrchestratorResult::Created { .. })),
+        "PR authored by the customised bot must be adopted, got {result:?}"
+    );
+    assert!(github.bot_login_calls().await >= 1);
+}
+
+/// Default-named bot is a stranger when the App slug is customised.
+#[tokio::test]
+async fn test_orchestrate_ignores_default_named_bot_when_app_slug_differs() {
+    let pr = make_open_release_pr(505, "release/v9.0.0", None);
+    let github = TestGitHub::new()
+        .with_bot_login("my-regent[bot]")
+        .await
+        .with_search_results(vec![pr])
+        .await;
+
+    let result = orchestrate_1_2_3(&github)
+        .await
+        .expect("orchestrate should succeed");
+
+    assert!(
+        matches!(result, OrchestratorResult::Created { .. }),
+        "{result:?}"
+    );
+}
+
+/// A PR with no author login fails closed (not adopted).
+#[tokio::test]
+async fn test_orchestrate_ignores_release_pr_without_author_login() {
+    let pr = pr_authored_by(make_open_release_pr(506, "release/v9.0.0", None), None);
+    let github = TestGitHub::new().with_search_results(vec![pr]).await;
+
+    let result = orchestrate_1_2_3(&github)
+        .await
+        .expect("orchestrate should succeed");
+
+    assert!(
+        matches!(result, OrchestratorResult::Created { .. }),
+        "{result:?}"
+    );
+}
+
+/// Slug without the `[bot]` suffix and padded variants are not the bot.
+#[tokio::test]
+async fn test_orchestrate_ignores_lookalike_author_logins() {
+    for login in [
+        "release-regent",
+        "release-regent[bot] ",
+        "release-regent[bot]x",
+    ] {
+        let pr = pr_authored_by(
+            make_open_release_pr(507, "release/v9.0.0", None),
+            Some(login),
+        );
+        let github = TestGitHub::new().with_search_results(vec![pr]).await;
+
+        let result = orchestrate_1_2_3(&github)
+            .await
+            .expect("orchestrate should succeed");
+
+        assert!(
+            matches!(result, OrchestratorResult::Created { .. }),
+            "login {login:?} must not be adopted, got {result:?}"
+        );
+    }
+}
+
+/// With a foreign PR (higher version) and the real bot PR (lower version) both
+/// open, the bot PR is selected, not the foreign one.
+#[tokio::test]
+async fn test_orchestrate_prefers_bot_pr_over_higher_versioned_foreign_pr() {
+    let foreign = pr_authored_by(
+        make_open_release_pr(510, "release/v9.0.0", None),
+        Some("octocat"),
+    );
+    let genuine = make_open_release_pr(511, "release/v1.2.3", None);
+    let github = TestGitHub::new()
+        .with_search_results(vec![foreign, genuine])
+        .await;
+
+    let result = orchestrate_1_2_3(&github).await;
+
+    assert!(
+        !matches!(result, Ok(OrchestratorResult::Created { .. })),
+        "genuine bot PR must be adopted, got {result:?}"
+    );
+    assert!(github.created_prs().await.is_empty());
+}
+
+/// Fork + wrong author together: still ignored.
+#[tokio::test]
+async fn test_orchestrate_ignores_fork_pr_with_wrong_author() {
+    let mut pr = pr_authored_by(
+        make_open_release_pr(512, "release/v9.0.0", None),
+        Some("octocat"),
+    );
+    pr.head.repo = stub_repo("attacker", "testrepo");
+    let github = TestGitHub::new().with_search_results(vec![pr]).await;
+
+    let result = orchestrate_1_2_3(&github)
+        .await
+        .expect("orchestrate should succeed");
+
+    assert!(
+        matches!(result, OrchestratorResult::Created { .. }),
+        "{result:?}"
+    );
+}
+
+/// Bot-login lookup failure fails closed: no branch or PR is created or
+/// modified, and an error is returned.
+#[tokio::test]
+async fn test_orchestrate_fails_closed_when_bot_login_lookup_fails() {
+    let pr = make_open_release_pr(513, "release/v1.2.3", None);
+    let github = TestGitHub::new()
+        .with_bot_login_error()
+        .await
+        .with_search_results(vec![pr])
+        .await;
+
+    let result = orchestrate_1_2_3(&github).await;
+
+    assert!(result.is_err(), "lookup failure must fail closed: {result:?}");
+    assert!(github.created_branches().await.is_empty());
+    assert!(github.created_prs().await.is_empty());
+    assert!(github.updated_prs().await.is_empty());
 }

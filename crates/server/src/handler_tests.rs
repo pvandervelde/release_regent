@@ -130,6 +130,7 @@ fn merged_release_pr_payload() -> serde_json::Value {
         "pull_request": {
             "merged": true,
             "head": { "ref": "release/v1.2.3", "repo": { "full_name": "owner/test-repo" } },
+            "user": { "login": "release-regent[bot]" },
             "base": { "repo": { "full_name": "owner/test-repo" } }
         },
         "repository": {
@@ -376,6 +377,7 @@ fn test_classify_event_custom_prefix_matching_branch_returns_release_pr_merged()
         "pull_request": {
             "merged": true,
             "head": { "ref": "custom/v1.2.3", "repo": { "full_name": "owner/test-repo" } },
+            "user": { "login": "release-regent[bot]" },
             "base": { "repo": { "full_name": "owner/test-repo" } }
         }
     });
@@ -413,6 +415,7 @@ fn test_classify_event_default_prefix_unchanged_behavior_for_release_branch() {
         "pull_request": {
             "merged": true,
             "head": { "ref": "release/v2.0.0", "repo": { "full_name": "owner/test-repo" } },
+            "user": { "login": "release-regent[bot]" },
             "base": { "repo": { "full_name": "owner/test-repo" } }
         }
     });
@@ -1668,6 +1671,7 @@ fn merged_pr_with_repos(
         "pull_request": {
             "merged": true,
             "head": { "ref": head_ref, "repo": head_repo },
+            "user": { "login": "release-regent[bot]" },
             "base": { "ref": "main", "repo": base_repo }
         }
     })

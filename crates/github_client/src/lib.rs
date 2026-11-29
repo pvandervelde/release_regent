@@ -1694,6 +1694,11 @@ impl GitHubOperations for GitHubClient {
     }
 
     #[instrument(skip(self))]
+    async fn get_app_bot_login(&self) -> CoreResult<String> {
+        unimplemented!("GET /app bot login lookup (#223)")
+    }
+
+    #[instrument(skip(self))]
     async fn get_installation_id_for_repo(&self, owner: &str, repo: &str) -> CoreResult<u64> {
         info!(owner, repo, "Looking up installation ID for repository");
         let path = format!("/repos/{owner}/{repo}/installation");

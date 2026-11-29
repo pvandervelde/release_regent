@@ -227,6 +227,10 @@ pub use github_version_calculator::GitHubVersionCalculator;
 pub use manifest::{ManifestFileConfig, ManifestFormat};
 pub use traits::{ConfigurationProvider, GitHubOperations, GitOperations, VersionCalculator};
 
+/// Constant error text for payloads rejected by the author guard (#223).
+pub const AUTHOR_PAYLOAD_REJECTED: &str =
+    "pull request was not authored by this GitHub App";
+
 /// Constant error text for payloads rejected by the head-repository (fork) guard.
 ///
 /// Repository names from the payload are attacker-controlled, so they are kept
