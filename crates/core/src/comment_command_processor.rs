@@ -460,7 +460,29 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
                 "!set-version: ignoring release branch pattern match: PR head is not in the base repository"
             );
         }
-        if !pr.head.ref_name.starts_with(&release_head_prefix) || head_repo_check.is_err() {
+        // Only a PR authored by the App's bot identity is a release PR (#223).
+        // The lookup is skipped for PRs that already fail the cheaper checks; a
+        // lookup failure fails closed and propagates.
+        let author_check =
+            if !pr.head.ref_name.starts_with(&release_head_prefix) || head_repo_check.is_err() {
+                Ok(())
+            } else {
+                let bot_login = self.github.get_app_bot_login().await?;
+                crate::release_automator::release_pr_author_rejection(&pr, &bot_login)
+            };
+        if let Err(reason) = &author_check {
+            warn!(
+                pr_number,
+                head_branch = %pr.head.ref_name,
+                reason = ?reason,
+                correlation_id,
+                "!set-version: ignoring release branch pattern match: PR was not authored by this GitHub App"
+            );
+        }
+        if !pr.head.ref_name.starts_with(&release_head_prefix)
+            || head_repo_check.is_err()
+            || author_check.is_err()
+        {
             let rejection = format!(
                 "⚠️ **Release Regent**: `!set-version` must be posted on the active \
                  release PR (branch `{branch_prefix}/v*`). Please re-post this \

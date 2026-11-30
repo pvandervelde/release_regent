@@ -293,6 +293,10 @@ impl GitHubOperations for TestGitHubForUpsert {
         Ok(vec![])
     }
 
+    async fn get_app_bot_login(&self) -> crate::CoreResult<String> {
+        Ok("release-regent[bot]".to_string())
+    }
+
     async fn get_installation_id_for_repo(
         &self,
         _owner: &str,

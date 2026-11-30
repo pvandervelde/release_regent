@@ -227,6 +227,14 @@ pub use github_version_calculator::GitHubVersionCalculator;
 pub use manifest::{ManifestFileConfig, ManifestFormat};
 pub use traits::{ConfigurationProvider, GitHubOperations, GitOperations, VersionCalculator};
 
+/// Constant error text for payloads rejected by the author guard (#223).
+///
+/// Used when a merged release PR was not authored by the App's own bot identity
+/// (`{app-slug}[bot]`) or its author is unknown. Logins from the payload are
+/// attacker-controlled, so they are kept out of the error text and only appear
+/// in the structured log.
+pub const AUTHOR_PAYLOAD_REJECTED: &str = "pull request was not authored by this GitHub App";
+
 /// Constant error text for payloads rejected by the head-repository (fork) guard.
 ///
 /// Repository names from the payload are attacker-controlled, so they are kept
@@ -358,6 +366,23 @@ where
                 "Refusing to handle ReleasePrMerged: PR head is not in the base repository"
             );
             return Err(CoreError::invalid_input("payload", FORK_PAYLOAD_REJECTED));
+        }
+
+        // Defence in depth (#223): only a PR authored by the App's own bot
+        // identity is a release PR. Fails closed; a lookup error propagates
+        // unchanged so the event can be retried.
+        let bot_login = self.github_operations.get_app_bot_login().await?;
+        if let Err(rejection) =
+            release_automator::payload_release_pr_author_rejection(&event.payload, &bot_login)
+        {
+            tracing::warn!(
+                owner = %owner,
+                repo = %repo,
+                reason = ?rejection,
+                correlation_id = %correlation_id,
+                "Refusing to handle ReleasePrMerged: PR was not authored by this GitHub App"
+            );
+            return Err(CoreError::invalid_input("payload", AUTHOR_PAYLOAD_REJECTED));
         }
 
         let repo_config = self
@@ -590,7 +615,7 @@ where
             let version_prefix = repo_config.core.version_prefix.clone();
             let scoped_github = self.github_operations.scoped_to(installation_id);
 
-            let is_release_pr =
+            let mut is_release_pr =
                 is_release_pr_branch(&pr_head_branch, &branch_prefix, &version_prefix)
                     && match release_automator::payload_release_pr_head_repo_rejection(
                         &event.payload,
@@ -609,6 +634,28 @@ where
                             false
                         }
                     };
+
+            // Only a PR authored by this App's bot is a release PR (#223). The
+            // lookup happens only for PRs that already match the cheaper checks
+            // and fails closed: an error propagates so the event can be retried.
+            if is_release_pr {
+                let bot_login = self.github_operations.get_app_bot_login().await?;
+                if let Err(rejection) = release_automator::payload_release_pr_author_rejection(
+                    &event.payload,
+                    &bot_login,
+                ) {
+                    tracing::warn!(
+                        owner = %owner,
+                        repo = %repo,
+                        pr = pr_number,
+                        head_ref = %pr_head_branch,
+                        reason = ?rejection,
+                        "Ignoring release branch pattern match: PR was not authored by \
+                         this GitHub App; treating as a feature PR"
+                    );
+                    is_release_pr = false;
+                }
+            }
 
             let body = if is_release_pr {
                 // Release PR path (F.3): extract version from branch name.
@@ -665,7 +712,7 @@ where
                 // branches are captured (e.g. "is:open head:release/v*").
                 let release_search_query =
                     format!("is:open head:{}/{}*", branch_prefix, version_prefix);
-                let queued_release_version: Option<versioning::SemanticVersion> = scoped_github
+                let open_release_candidates = scoped_github
                     .search_pull_requests(owner, repo, &release_search_query)
                     .await
                     .unwrap_or_else(|e| {
@@ -674,9 +721,26 @@ where
                             "Failed to search for open release PRs; assuming none"
                         );
                         vec![]
+                    });
+                let queued_release_version: Option<versioning::SemanticVersion> = self
+                    .bot_authored_release_prs(
+                        &open_release_candidates,
+                        &branch_prefix,
+                        &version_prefix,
+                    )
+                    .await
+                    // The annotation is advisory: if the App's identity cannot be
+                    // resolved, claim no queued release (as when the search itself
+                    // fails) rather than fail the whole event. Nothing is ever
+                    // treated as a release PR without the author check.
+                    .unwrap_or_else(|e| {
+                        tracing::warn!(
+                            error = %e,
+                            "Failed to resolve the App bot login; assuming no queued release"
+                        );
+                        vec![]
                     })
-                    .iter()
-                    .filter(|pr| release_automator::release_pr_head_repo_rejection(pr).is_ok())
+                    .into_iter()
                     .filter_map(|pr| {
                         release_automator::extract_version_from_branch(
                             &pr.head.ref_name,
@@ -1239,6 +1303,31 @@ where
                         correlation_id = %correlation_id,
                         "Ignoring release branch pattern match: PR head is not in the base \
                          repository; handling as a regular merged PR"
+                    );
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        // Only a PR authored by this App's bot can be routed as a release PR
+        // (#223). The lookup is skipped for PRs the cheaper checks already
+        // reject and fails closed: an error propagates so the event can be
+        // retried rather than silently re-routing the PR.
+        let head_repo_ok = if head_repo_ok {
+            let bot_login = self.github_operations.get_app_bot_login().await?;
+            match release_automator::payload_release_pr_author_rejection(&event.payload, &bot_login)
+            {
+                Ok(()) => true,
+                Err(rejection) => {
+                    tracing::warn!(
+                        owner = %owner,
+                        repo = %repo,
+                        head_ref = %merged_pr_head_ref,
+                        reason = ?rejection,
+                        correlation_id = %correlation_id,
+                        "Ignoring release branch pattern match: PR was not authored by this \
+                         GitHub App; handling as a regular merged PR"
                     );
                     false
                 }
@@ -2043,6 +2132,42 @@ where
             .await;
     }
 
+    /// Select the PRs that are genuine release PRs: release branch pattern,
+    /// head in the base repository, and authored by this App's bot (#223).
+    ///
+    /// The cheaper checks run first and the App bot login is resolved at most
+    /// once, and only when at least one PR passes them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from `get_app_bot_login` unchanged. Callers must fail
+    /// closed rather than treat an unresolved identity as "no release PRs".
+    async fn bot_authored_release_prs<'a>(
+        &self,
+        prs: &'a [traits::github_operations::PullRequest],
+        branch_prefix: &str,
+        version_prefix: &str,
+    ) -> CoreResult<Vec<&'a traits::github_operations::PullRequest>> {
+        let candidates: Vec<_> = prs
+            .iter()
+            .filter(|pr| {
+                release_automator::is_release_pr_branch(
+                    &pr.head.ref_name,
+                    branch_prefix,
+                    version_prefix,
+                ) && release_automator::release_pr_head_repo_rejection(pr).is_ok()
+            })
+            .collect();
+        if candidates.is_empty() {
+            return Ok(candidates);
+        }
+        let bot_login = self.github_operations.get_app_bot_login().await?;
+        Ok(candidates
+            .into_iter()
+            .filter(|pr| release_automator::release_pr_author_rejection(pr, &bot_login).is_ok())
+            .collect())
+    }
+
     /// Refresh the status comment on open feature PRs after a base-version change.
     ///
     /// Only refreshes PRs that already have a `<!-- release-regent:pr-status -->`
@@ -2058,7 +2183,6 @@ where
         installation_id: u64,
         repo_config: &config::ReleaseRegentConfig,
     ) {
-        use release_automator::is_release_pr_branch;
         use traits::version_calculator::{CalculationOptions, VersionContext, VersioningStrategy};
 
         let branch_prefix =
@@ -2086,12 +2210,28 @@ where
 
         // Find the highest open release PR version from the already-fetched list
         // so we can annotate feature PR comments when a release is already queued.
+        //
+        // Release PRs must be authored by this App's bot (#223); the bot login is
+        // resolved at most once. Fails closed: if it cannot be resolved the
+        // refresh is skipped rather than mis-classifying PRs.
+        let release_pr_numbers: std::collections::HashSet<u64> = match self
+            .bot_authored_release_prs(&open_prs, &branch_prefix, &version_prefix)
+            .await
+        {
+            Ok(prs) => prs.iter().map(|pr| pr.number).collect(),
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    owner = %owner,
+                    repo = %repo,
+                    "Failed to resolve the App bot login for status comment refresh; skipping"
+                );
+                return;
+            }
+        };
         let queued_release_version: Option<versioning::SemanticVersion> = open_prs
             .iter()
-            .filter(|pr| {
-                is_release_pr_branch(&pr.head.ref_name, &branch_prefix, &version_prefix)
-                    && release_automator::release_pr_head_repo_rejection(pr).is_ok()
-            })
+            .filter(|pr| release_pr_numbers.contains(&pr.number))
             .filter_map(|pr| {
                 release_automator::extract_version_from_branch(
                     &pr.head.ref_name,
@@ -2105,10 +2245,7 @@ where
         // Feature PRs only; skip excluded authors; cap at 25.
         let candidates: Vec<_> = open_prs
             .into_iter()
-            .filter(|pr| {
-                !(is_release_pr_branch(&pr.head.ref_name, &branch_prefix, &version_prefix)
-                    && release_automator::release_pr_head_repo_rejection(pr).is_ok())
-            })
+            .filter(|pr| !release_pr_numbers.contains(&pr.number))
             .filter(|pr| {
                 let login = pr.user.login.as_deref().unwrap_or_default();
                 !excluded.iter().any(|a| a == login)

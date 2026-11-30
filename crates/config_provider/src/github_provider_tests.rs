@@ -866,6 +866,10 @@ impl GitHubOperations for TestGitHub {
         Ok(vec![])
     }
 
+    async fn get_app_bot_login(&self) -> release_regent_core::CoreResult<String> {
+        Ok("release-regent[bot]".to_string())
+    }
+
     async fn get_installation_id_for_repo(
         &self,
         _owner: &str,

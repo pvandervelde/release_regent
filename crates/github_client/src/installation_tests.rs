@@ -220,3 +220,267 @@ async fn test_get_installation_id_403_returns_github_error_non_retryable() {
         "403 (forbidden) should not be retryable"
     );
 }
+
+// ---------------------------------------------------------------------------
+// get_app_bot_login: GET /app -> "{slug}[bot]" (#223)
+// ---------------------------------------------------------------------------
+
+async fn bot_login_with_response(template: ResponseTemplate) -> CoreResult<String> {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/app"))
+        .respond_with(template)
+        .mount(&server)
+        .await;
+    let client = make_app_client(&server);
+    client.get_app_bot_login().await
+}
+
+/// The bot login is the App slug with the `[bot]` suffix.
+#[tokio::test]
+async fn test_get_app_bot_login_returns_slug_with_bot_suffix() {
+    let login = bot_login_with_response(
+        ResponseTemplate::new(200)
+            .set_body_json(serde_json::json!({ "id": 1, "slug": "release-regent", "name": "RR" })),
+    )
+    .await;
+
+    assert_eq!(login.unwrap(), "release-regent[bot]");
+}
+
+/// A different slug yields a different login: nothing is hard-coded.
+#[tokio::test]
+async fn test_get_app_bot_login_reflects_the_slug_from_the_response() {
+    let login = bot_login_with_response(
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({ "slug": "my-regent" })),
+    )
+    .await;
+
+    assert_eq!(login.unwrap(), "my-regent[bot]");
+}
+
+/// The slug is used verbatim (no case changes or trimming), and the display
+/// `name` is never used.
+#[tokio::test]
+async fn test_get_app_bot_login_uses_slug_not_name_and_keeps_case() {
+    let login = bot_login_with_response(
+        ResponseTemplate::new(200)
+            .set_body_json(serde_json::json!({ "slug": "My-Regent", "name": "Totally Different" })),
+    )
+    .await;
+
+    assert_eq!(login.unwrap(), "My-Regent[bot]");
+}
+
+/// The lookup is a single `GET /app`.
+#[tokio::test]
+async fn test_get_app_bot_login_issues_exactly_one_get_app_request() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/app"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "slug": "release-regent" })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = make_app_client(&server);
+    client.get_app_bot_login().await.unwrap();
+
+    server.verify().await;
+}
+
+/// A response without a slug must fail closed, never produce `"[bot]"`.
+#[tokio::test]
+async fn test_get_app_bot_login_missing_slug_is_an_error() {
+    let err = bot_login_with_response(
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": 1 })),
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(err, CoreError::GitHub { .. }), "{err:?}");
+}
+
+/// Null, empty, whitespace-only and non-string slugs fail closed.
+#[tokio::test]
+async fn test_get_app_bot_login_invalid_slug_is_an_error() {
+    for slug in [
+        serde_json::json!(null),
+        serde_json::json!(""),
+        serde_json::json!("   "),
+        serde_json::json!(42),
+        serde_json::json!(["release-regent"]),
+    ] {
+        let result = bot_login_with_response(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "slug": slug })),
+        )
+        .await;
+
+        assert!(
+            result.is_err(),
+            "slug {slug} must be rejected, got {result:?}"
+        );
+    }
+}
+
+/// A body that is not JSON is an error.
+#[tokio::test]
+async fn test_get_app_bot_login_non_json_body_is_an_error() {
+    let result =
+        bot_login_with_response(ResponseTemplate::new(200).set_body_string("<html>nope</html>"))
+            .await;
+
+    assert!(result.is_err());
+}
+
+/// 401 is a transient JWT rejection: retryable network error.
+#[tokio::test]
+async fn test_get_app_bot_login_401_returns_retryable_network_error() {
+    let err = bot_login_with_response(ResponseTemplate::new(401).set_body_string("Unauthorized"))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, CoreError::Network { .. }), "{err:?}");
+    assert!(err.is_retryable());
+}
+
+/// 5xx is transient: retryable network error.
+#[tokio::test]
+async fn test_get_app_bot_login_503_returns_retryable_network_error() {
+    let err = bot_login_with_response(ResponseTemplate::new(503).set_body_string("unavailable"))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, CoreError::Network { .. }), "{err:?}");
+    assert!(err.is_retryable());
+}
+
+/// 403 is permanent: non-retryable GitHub error.
+#[tokio::test]
+async fn test_get_app_bot_login_403_returns_non_retryable_github_error() {
+    let err = bot_login_with_response(ResponseTemplate::new(403).set_body_string("Forbidden"))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, CoreError::GitHub { .. }), "{err:?}");
+    assert!(!err.is_retryable());
+}
+
+/// 404 must not produce a fabricated login.
+#[tokio::test]
+async fn test_get_app_bot_login_404_is_an_error() {
+    let result = bot_login_with_response(ResponseTemplate::new(404).set_body_string("nf")).await;
+
+    assert!(result.is_err());
+}
+
+// ---------------------------------------------------------------------------
+// get_app_bot_login: caching, body truncation, slug trimming (#223 review)
+// ---------------------------------------------------------------------------
+
+/// A successful lookup is cached: later calls (also on scoped clones) do not
+/// hit `GET /app` again.
+#[tokio::test]
+async fn test_get_app_bot_login_caches_success_across_calls_and_scoped_clients() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/app"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "slug": "release-regent" })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = make_app_client(&server);
+    assert_eq!(
+        client.get_app_bot_login().await.unwrap(),
+        "release-regent[bot]"
+    );
+    assert_eq!(
+        client.get_app_bot_login().await.unwrap(),
+        "release-regent[bot]"
+    );
+    let scoped = client.scoped_to(7);
+    assert_eq!(
+        scoped.get_app_bot_login().await.unwrap(),
+        "release-regent[bot]"
+    );
+
+    server.verify().await;
+}
+
+/// A failed lookup is not cached: the next call retries and can succeed.
+#[tokio::test]
+async fn test_get_app_bot_login_failure_is_not_cached() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/app"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("unavailable"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/app"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "slug": "release-regent" })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = make_app_client(&server);
+    assert!(client.get_app_bot_login().await.is_err());
+    assert_eq!(
+        client.get_app_bot_login().await.unwrap(),
+        "release-regent[bot]"
+    );
+
+    server.verify().await;
+}
+
+/// Long upstream error bodies are truncated before being embedded in the error.
+#[tokio::test]
+async fn test_get_app_bot_login_error_body_is_truncated() {
+    let long = "x".repeat(5_000);
+    for status in [401_u16, 503, 403] {
+        let err =
+            bot_login_with_response(ResponseTemplate::new(status).set_body_string(long.clone()))
+                .await
+                .unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.len() < 1_000,
+            "status {status}: error text must be bounded, was {} bytes",
+            text.len()
+        );
+        assert!(text.contains("truncated"), "status {status}: {text}");
+    }
+}
+
+/// Multi-byte bodies are truncated on a character boundary (no panic).
+#[tokio::test]
+async fn test_get_app_bot_login_error_body_truncation_respects_char_boundaries() {
+    let long = "é".repeat(5_000);
+    let err = bot_login_with_response(ResponseTemplate::new(503).set_body_string(long))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().len() < 1_000);
+}
+
+/// The trimmed slug is used when building the login.
+#[tokio::test]
+async fn test_get_app_bot_login_uses_trimmed_slug() {
+    let login = bot_login_with_response(
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({ "slug": "  my-regent \n" })),
+    )
+    .await;
+
+    assert_eq!(login.unwrap(), "my-regent[bot]");
+}

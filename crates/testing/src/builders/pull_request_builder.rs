@@ -232,6 +232,11 @@ impl PullRequestBuilder {
     pub fn release_pr() -> Self {
         Self::new()
             .with_head_ref("release/v1.0.0")
+            .with_user(GitUser {
+                login: Some("release-regent[bot]".to_string()),
+                name: "release-regent[bot]".to_string(),
+                email: "release-regent[bot]@users.noreply.github.com".to_string(),
+            })
             .with_title("Release v1.0.0")
             .with_body(Some("Release candidate for version 1.0.0"))
     }

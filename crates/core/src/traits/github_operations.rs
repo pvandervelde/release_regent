@@ -681,6 +681,16 @@ pub trait GitHubOperations: GitOperations + Send + Sync {
     /// installed on the repository.
     async fn get_installation_id_for_repo(&self, owner: &str, repo: &str) -> CoreResult<u64>;
 
+    /// Return the login of the App's own bot identity, `"{app-slug}[bot]"`.
+    ///
+    /// Calls `GET /app` with app-level JWT authentication. Used to verify
+    /// that a release PR was authored by this App (#223).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the API call fails or the response has no slug.
+    async fn get_app_bot_login(&self) -> CoreResult<String>;
+
     /// Create or update a file at the given path on a branch.
     ///
     /// Uses the GitHub Contents API (`PUT /repos/{owner}/{repo}/contents/{path}`)

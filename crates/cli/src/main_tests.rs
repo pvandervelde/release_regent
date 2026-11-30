@@ -277,3 +277,28 @@ fn sample_webhook_head_and_base_repo_full_names_match_the_repository_object() {
         payload.pointer("/repository/full_name")
     );
 }
+
+#[test]
+fn sample_webhook_pull_request_is_authored_by_the_default_app_bot() {
+    let payload = generated_sample_webhook();
+
+    assert_eq!(
+        payload
+            .pointer("/pull_request/user/login")
+            .and_then(serde_json::Value::as_str),
+        Some("release-regent[bot]")
+    );
+}
+
+#[test]
+fn sample_webhook_passes_the_author_rejection_check_for_the_default_bot() {
+    let payload = generated_sample_webhook();
+
+    assert_eq!(
+        release_regent_core::release_automator::payload_release_pr_author_rejection(
+            &payload,
+            "release-regent[bot]"
+        ),
+        Ok(())
+    );
+}

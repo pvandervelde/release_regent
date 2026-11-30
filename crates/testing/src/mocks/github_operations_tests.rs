@@ -733,3 +733,114 @@ fn test_tag_builder_with_created_at_sets_timestamp() {
     let tag = TagBuilder::new().with_created_at(ts).build();
     assert_eq!(tag.created_at, Some(ts));
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// get_app_bot_login (#223)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn test_get_app_bot_login_defaults_to_release_regent_bot() {
+    let mock = make_mock();
+
+    assert_eq!(
+        mock.get_app_bot_login().await.unwrap(),
+        "release-regent[bot]"
+    );
+}
+
+#[tokio::test]
+async fn test_get_app_bot_login_returns_the_configured_login() {
+    let mock = make_mock().with_app_bot_login("my-regent[bot]");
+
+    assert_eq!(mock.get_app_bot_login().await.unwrap(), "my-regent[bot]");
+}
+
+#[tokio::test]
+async fn test_get_app_bot_login_configured_login_survives_clone_and_scoping() {
+    let mock = make_mock().with_app_bot_login("my-regent[bot]");
+
+    assert_eq!(
+        mock.clone().get_app_bot_login().await.unwrap(),
+        "my-regent[bot]"
+    );
+    assert_eq!(
+        mock.scoped_to(7).get_app_bot_login().await.unwrap(),
+        "my-regent[bot]"
+    );
+}
+
+#[tokio::test]
+async fn test_get_app_bot_login_error_injection_returns_error() {
+    let mock = make_mock().with_method_error("get_app_bot_login", "boom");
+
+    assert!(mock.get_app_bot_login().await.is_err());
+}
+
+#[tokio::test]
+async fn test_get_app_bot_login_error_injection_is_scoped_to_that_method() {
+    let mock = make_mock().with_method_error("get_installation_id_for_repo", "boom");
+
+    assert_eq!(
+        mock.get_app_bot_login().await.unwrap(),
+        "release-regent[bot]"
+    );
+}
+
+#[tokio::test]
+async fn test_get_app_bot_login_error_message_is_preserved() {
+    let mock = make_mock().with_method_error("get_app_bot_login", "specific failure text");
+
+    let err = mock.get_app_bot_login().await.unwrap_err();
+
+    assert!(err.to_string().contains("specific failure text"), "{err}");
+}
+
+#[tokio::test]
+async fn test_get_app_bot_login_calls_are_recorded() {
+    let mock = make_mock();
+
+    mock.get_app_bot_login().await.unwrap();
+    mock.get_app_bot_login().await.unwrap();
+
+    let calls: Vec<_> = mock
+        .call_history()
+        .await
+        .into_iter()
+        .filter(|c| c.method == "get_app_bot_login")
+        .collect();
+    assert_eq!(calls.len(), 2);
+    assert!(matches!(calls[0].result, CallResult::Success));
+}
+
+#[tokio::test]
+async fn test_get_app_bot_login_failed_calls_are_recorded_as_errors() {
+    let mock = make_mock().with_method_error("get_app_bot_login", "boom");
+
+    let _ = mock.get_app_bot_login().await;
+
+    let calls: Vec<_> = mock
+        .call_history()
+        .await
+        .into_iter()
+        .filter(|c| c.method == "get_app_bot_login")
+        .collect();
+    assert_eq!(calls.len(), 1);
+    assert!(matches!(calls[0].result, CallResult::Error(_)));
+}
+
+#[test]
+fn test_release_pr_builder_is_authored_by_the_default_mock_bot() {
+    let pr = PullRequestBuilder::release_pr().build();
+
+    assert_eq!(pr.user.login.as_deref(), Some("release-regent[bot]"));
+}
+
+#[tokio::test]
+async fn test_release_pr_builder_author_matches_the_default_mock_bot_login() {
+    let mock = make_mock();
+    let pr = PullRequestBuilder::release_pr().build();
+
+    let login = mock.get_app_bot_login().await.unwrap();
+
+    assert_eq!(pr.user.login.as_deref(), Some(login.as_str()));
+}

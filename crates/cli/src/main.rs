@@ -502,6 +502,7 @@ fn generate_sample_webhook() -> String {
             "title": "feat: add new feature",
             "body": "This PR adds a new feature to the application.\n\n## Changes\n- Added feature X\n- Updated documentation",
             "merged": true,
+            "user": { "login": "release-regent[bot]", "type": "Bot" },
             "merge_commit_sha": "abc123def456789",
             // `head.repo` and `base.repo` must both carry the same `full_name`:
             // Release Regent ignores pull requests whose head is not in the base

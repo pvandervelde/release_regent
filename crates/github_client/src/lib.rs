@@ -30,6 +30,7 @@ use release_regent_core::{
     },
     CoreError, CoreResult,
 };
+use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use tracing::{debug, info, instrument, warn};
 
@@ -62,6 +63,11 @@ pub use github_bot_sdk::auth::{GitHubAppId, InstallationId as SdkInstallationId,
 pub struct GitHubClient {
     sdk_client: SdkClient,
     installation_id: InstallationId,
+    /// The App's bot login (`{slug}[bot]`), cached after the first successful
+    /// `GET /app`. Shared by every [`scoped_to`](GitHubClient::scoped_to) clone
+    /// because it is a property of the App, not of an installation. Failures are
+    /// never cached, so a transient error stays retryable.
+    app_bot_login: Arc<tokio::sync::OnceCell<String>>,
 }
 
 impl GitHubClient {
@@ -97,6 +103,7 @@ impl GitHubClient {
         Ok(Self {
             sdk_client,
             installation_id: InstallationId::new(installation_id),
+            app_bot_login: Arc::default(),
         })
     }
 
@@ -173,6 +180,7 @@ impl GitHubClient {
         Ok(Self {
             sdk_client,
             installation_id: InstallationId::new(installation_id),
+            app_bot_login: Arc::default(),
         })
     }
 
@@ -1694,6 +1702,14 @@ impl GitHubOperations for GitHubClient {
     }
 
     #[instrument(skip(self))]
+    async fn get_app_bot_login(&self) -> CoreResult<String> {
+        self.app_bot_login
+            .get_or_try_init(|| self.fetch_app_bot_login())
+            .await
+            .cloned()
+    }
+
+    #[instrument(skip(self))]
     async fn get_installation_id_for_repo(&self, owner: &str, repo: &str) -> CoreResult<u64> {
         info!(owner, repo, "Looking up installation ID for repository");
         let path = format!("/repos/{owner}/{repo}/installation");
@@ -1782,6 +1798,82 @@ impl GitHubOperations for GitHubClient {
         Self {
             sdk_client: self.sdk_client.clone(),
             installation_id: InstallationId::new(installation_id),
+            app_bot_login: Arc::clone(&self.app_bot_login),
+        }
+    }
+}
+
+/// Maximum number of characters of an upstream error body embedded in a
+/// [`CoreError`] message.
+const MAX_ERROR_BODY_CHARS: usize = 200;
+
+/// Truncate an upstream error body to [`MAX_ERROR_BODY_CHARS`] characters (on a
+/// character boundary), marking the cut.
+fn truncate_error_body(body: &str) -> String {
+    match body.char_indices().nth(MAX_ERROR_BODY_CHARS) {
+        Some((idx, _)) => format!("{}... [truncated]", &body[..idx]),
+        None => body.to_string(),
+    }
+}
+
+impl GitHubClient {
+    /// Look up the App's bot login with `GET /app` (App JWT).
+    ///
+    /// Callers should go through the cached
+    /// [`get_app_bot_login`](GitHubOperations::get_app_bot_login).
+    async fn fetch_app_bot_login(&self) -> CoreResult<String> {
+        info!("Looking up the App's bot login");
+        let response = self
+            .sdk_client
+            .get_as_app("/app")
+            .await
+            .map_err(map_sdk_error)?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let body = truncate_error_body(&response.text().await.unwrap_or_default());
+            let code = status.as_u16();
+            return Err(match code {
+                // A 401 means GitHub rejected the JWT: transient (clock skew,
+                // brief auth hiccup); the event is retried with a fresh JWT.
+                401 => {
+                    warn!(
+                        status = code,
+                        "App lookup returned 401 - transient JWT rejection; event will be retried"
+                    );
+                    CoreError::network(format!(
+                        "app lookup failed with 401 (transient auth token rejection): {body}"
+                    ))
+                }
+                // 5xx responses are server-side errors - transient and retryable.
+                s if s >= 500 => {
+                    warn!(
+                        status = code,
+                        "App lookup returned server error - will retry"
+                    );
+                    CoreError::network(format!("app lookup failed with server error {s}: {body}"))
+                }
+                // All other failures (403, other 4xx) are permanent.
+                _ => CoreError::GitHub {
+                    source: Box::new(std::io::Error::new(
+                        std::io::ErrorKind::Other,
+                        format!("app lookup failed with status {status}: {body}"),
+                    )),
+                    context: None,
+                },
+            });
+        }
+
+        let body: serde_json::Value = response.json().await.map_err(CoreError::github)?;
+        match body["slug"].as_str().map(str::trim) {
+            Some(slug) if !slug.is_empty() => Ok(format!("{slug}[bot]")),
+            _ => Err(CoreError::GitHub {
+                source: Box::new(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "app lookup: response missing a non-empty 'slug' field",
+                )),
+                context: None,
+            }),
         }
     }
 }

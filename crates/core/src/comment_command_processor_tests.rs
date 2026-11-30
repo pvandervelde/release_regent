@@ -77,6 +77,12 @@ struct TestState {
     /// #211 Fix C — used to assert the override-floor scan deduplicates label
     /// lookups across commits that resolve to the same PR).
     list_pr_labels_calls: Vec<u64>,
+    /// Bot login returned by `get_app_bot_login` (`None` = `release-regent[bot]`).
+    bot_login: Option<String>,
+    /// Whether `get_app_bot_login` should fail.
+    bot_login_error: bool,
+    /// Number of `get_app_bot_login` calls.
+    bot_login_calls: u32,
 }
 
 #[derive(Clone, Default)]
@@ -93,6 +99,22 @@ impl TestGitHub {
                 ..Default::default()
             })),
         }
+    }
+
+    /// Customise the bot login returned by `get_app_bot_login`.
+    async fn with_bot_login(self, login: &str) -> Self {
+        self.state.lock().await.bot_login = Some(login.to_string());
+        self
+    }
+
+    /// Make `get_app_bot_login` fail.
+    async fn with_bot_login_error(self) -> Self {
+        self.state.lock().await.bot_login_error = true;
+        self
+    }
+
+    async fn bot_login_calls(&self) -> u32 {
+        self.state.lock().await.bot_login_calls
     }
 
     /// Pre-load tags that `resolve_current_version` will return.
@@ -185,6 +207,10 @@ impl TestGitHub {
 
     async fn created_prs(&self) -> Vec<CreatePullRequestParams> {
         self.state.lock().await.created_prs.clone()
+    }
+
+    async fn created_branches(&self) -> Vec<(String, String)> {
+        self.state.lock().await.created_branches.clone()
     }
 
     /// Every `(base, head)` pair passed to `get_commits_between`, in call order.
@@ -586,6 +612,18 @@ impl GitHubOperations for TestGitHub {
         Ok(vec![])
     }
 
+    async fn get_app_bot_login(&self) -> CoreResult<String> {
+        let mut st = self.state.lock().await;
+        st.bot_login_calls += 1;
+        if st.bot_login_error {
+            return Err(CoreError::network("bot login lookup failed"));
+        }
+        Ok(st
+            .bot_login
+            .clone()
+            .unwrap_or_else(|| "release-regent[bot]".to_string()))
+    }
+
     async fn get_installation_id_for_repo(&self, _owner: &str, _repo: &str) -> CoreResult<u64> {
         Ok(0)
     }
@@ -684,7 +722,7 @@ fn stub_user() -> GitHubUser {
     GitHubUser {
         name: "test-user".to_string(),
         email: "test@example.com".to_string(),
-        login: Some("test-user".to_string()),
+        login: Some("release-regent[bot]".to_string()),
     }
 }
 
@@ -2886,5 +2924,200 @@ async fn test_process_set_version_rejected_when_release_branch_pr_has_unknown_he
     assert!(
         github.created_prs().await.is_empty(),
         "orchestrator must not be called when head repository is unknown"
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// #223: `!set-version` on a release/v* PR requires the bot as author
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn release_pr_by(login: Option<&str>) -> PullRequest {
+    let mut pr = make_release_pr(93, "abc123");
+    pr.user.login = login.map(str::to_string);
+    pr
+}
+
+async fn github_with_pr(github: TestGitHub, pr: PullRequest) -> TestGitHub {
+    github
+        .with_tags(vec![make_semver_tag("v1.0.0")])
+        .await
+        .with_pr(pr)
+        .await
+}
+
+async fn run_set_version(github: &TestGitHub) -> CoreResult<()> {
+    let processor = CommentCommandProcessor::new(default_config(true), github);
+    processor
+        .process(&test_event(93, "!set-version 2.0.0", "open"))
+        .await
+}
+
+fn assert_scope_rejection(comments: &[(u64, String)]) {
+    assert_eq!(comments.len(), 1, "expected one scope rejection comment");
+    assert_eq!(comments[0].0, 93);
+    assert!(
+        comments[0].1.contains("release PR"),
+        "rejection comment should mention release PR, got: {}",
+        comments[0].1
+    );
+}
+
+async fn assert_rejected_like_non_release_pr(github: &TestGitHub) {
+    let result = run_set_version(github).await;
+    assert!(result.is_ok(), "expected Ok, got: {result:?}");
+    assert_scope_rejection(&github.issue_comments().await);
+    assert!(
+        github.created_prs().await.is_empty(),
+        "orchestrator must not be called for a PR not authored by the bot"
+    );
+    assert!(github.created_branches().await.is_empty());
+}
+
+#[tokio::test]
+async fn test_process_set_version_rejected_when_release_pr_authored_by_human() {
+    let github = github_with_pr(TestGitHub::new(), release_pr_by(Some("octocat"))).await;
+    assert_rejected_like_non_release_pr(&github).await;
+}
+
+#[tokio::test]
+async fn test_process_set_version_rejected_when_release_pr_has_no_author_login() {
+    let github = github_with_pr(TestGitHub::new(), release_pr_by(None)).await;
+    assert_rejected_like_non_release_pr(&github).await;
+}
+
+#[tokio::test]
+async fn test_process_set_version_rejected_for_slug_without_bot_suffix() {
+    let github = github_with_pr(TestGitHub::new(), release_pr_by(Some("release-regent"))).await;
+    assert_rejected_like_non_release_pr(&github).await;
+}
+
+#[tokio::test]
+async fn test_process_set_version_rejected_for_padded_bot_login() {
+    let github = github_with_pr(
+        TestGitHub::new(),
+        release_pr_by(Some("release-regent[bot] ")),
+    )
+    .await;
+    assert_rejected_like_non_release_pr(&github).await;
+}
+
+#[tokio::test]
+async fn test_process_set_version_rejected_when_author_is_default_bot_but_app_slug_differs() {
+    let github = github_with_pr(
+        TestGitHub::new().with_bot_login("my-regent[bot]").await,
+        release_pr_by(Some("release-regent[bot]")),
+    )
+    .await;
+    assert_rejected_like_non_release_pr(&github).await;
+}
+
+#[tokio::test]
+async fn test_process_set_version_rejected_for_fork_pr_with_wrong_author() {
+    let mut pr = release_pr_by(Some("octocat"));
+    pr.head.repo = stub_repo("attacker", "app");
+    let github = github_with_pr(TestGitHub::new(), pr).await;
+    assert_rejected_like_non_release_pr(&github).await;
+}
+
+#[tokio::test]
+async fn test_process_set_version_accepted_when_release_pr_authored_by_bot() {
+    let github = github_with_pr(
+        TestGitHub::new(),
+        release_pr_by(Some("release-regent[bot]")),
+    )
+    .await;
+
+    let result = run_set_version(&github).await;
+
+    assert!(result.is_ok(), "expected Ok, got: {result:?}");
+    assert!(
+        !github.created_prs().await.is_empty(),
+        "bot-authored release PR must pass the scope guard and reach the orchestrator"
+    );
+    assert!(github.bot_login_calls().await >= 1);
+}
+
+#[tokio::test]
+async fn test_process_set_version_accepted_when_release_pr_authored_by_customised_bot() {
+    let github = github_with_pr(
+        TestGitHub::new().with_bot_login("my-regent[bot]").await,
+        release_pr_by(Some("my-regent[bot]")),
+    )
+    .await;
+
+    let result = run_set_version(&github).await;
+
+    assert!(result.is_ok(), "expected Ok, got: {result:?}");
+    assert!(
+        !github.created_prs().await.is_empty(),
+        "PR authored by the looked-up bot must pass the scope guard"
+    );
+}
+
+#[tokio::test]
+async fn test_process_set_version_fails_closed_when_bot_login_lookup_fails() {
+    let github = github_with_pr(
+        TestGitHub::new().with_bot_login_error().await,
+        release_pr_by(Some("release-regent[bot]")),
+    )
+    .await;
+
+    let _ = run_set_version(&github).await;
+
+    assert!(
+        github.created_prs().await.is_empty(),
+        "no release PR may be created when the author cannot be verified"
+    );
+    assert!(github.created_branches().await.is_empty());
+}
+
+#[tokio::test]
+async fn test_process_set_version_on_feature_pr_still_rejected_even_when_bot_authored() {
+    let mut pr = make_open_pr(94, "abc123");
+    pr.user.login = Some("release-regent[bot]".to_string());
+    let github = github_with_pr(TestGitHub::new(), pr).await;
+
+    let result = CommentCommandProcessor::new(default_config(true), &github)
+        .process(&test_event(94, "!set-version 2.0.0", "open"))
+        .await;
+
+    assert!(result.is_ok(), "expected Ok, got: {result:?}");
+    assert!(github.created_prs().await.is_empty());
+}
+
+#[tokio::test]
+async fn test_process_set_version_skips_author_lookup_for_non_release_branch() {
+    // A failing lookup must not surface: the cheaper branch check rejects first.
+    let github = github_with_pr(
+        TestGitHub::new().with_bot_login_error().await,
+        make_open_pr(93, "abc123"),
+    )
+    .await;
+
+    let result = run_set_version(&github).await;
+
+    assert!(result.is_ok(), "expected Ok, got: {result:?}");
+    assert_scope_rejection(&github.issue_comments().await);
+    assert_eq!(
+        github.bot_login_calls().await,
+        0,
+        "author lookup must be skipped for a PR that fails the branch check"
+    );
+}
+
+#[tokio::test]
+async fn test_process_set_version_skips_author_lookup_for_fork_release_branch() {
+    let mut pr = release_pr_by(Some("release-regent[bot]"));
+    pr.head.repo = stub_repo("attacker", "app");
+    let github = github_with_pr(TestGitHub::new().with_bot_login_error().await, pr).await;
+
+    let result = run_set_version(&github).await;
+
+    assert!(result.is_ok(), "expected Ok, got: {result:?}");
+    assert_scope_rejection(&github.issue_comments().await);
+    assert_eq!(
+        github.bot_login_calls().await,
+        0,
+        "author lookup must be skipped for a PR that fails the head-repo check"
     );
 }

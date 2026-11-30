@@ -554,6 +554,10 @@ impl<'a, G: GitHubOperations> ReleaseOrchestrator<'a, G> {
             query, "search_pull_requests returned PRs"
         );
 
+        // Only PRs authored by the App's own bot identity can be release PRs
+        // (#223). Looked up once per call; a lookup failure fails closed.
+        let bot_login = self.github.get_app_bot_login().await?;
+
         // Select the highest-versioned match so that, if two release PRs coexist
         // (e.g. after a partial rename failure), we operate on the most recent one
         // rather than whatever GitHub happens to return first.
@@ -572,6 +576,22 @@ impl<'a, G: GitHubOperations> ReleaseOrchestrator<'a, G> {
                                 head_ref = %pr.head.ref_name,
                                 reason = ?reason,
                                 "Ignoring release branch pattern match: PR head is not in the base repository"
+                            );
+                        }
+                        false
+                    }
+                }
+            })
+            .filter(|pr| {
+                match crate::release_automator::release_pr_author_rejection(pr, &bot_login) {
+                    Ok(()) => true,
+                    Err(reason) => {
+                        if self.parse_version_from_branch(&pr.head.ref_name).is_some() {
+                            warn!(
+                                pr_number = pr.number,
+                                head_ref = %pr.head.ref_name,
+                                reason = ?reason,
+                                "Ignoring release branch pattern match: PR was not authored by this GitHub App"
                             );
                         }
                         false

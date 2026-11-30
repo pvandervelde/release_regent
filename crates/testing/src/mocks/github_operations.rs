@@ -87,6 +87,8 @@ pub struct MockGitHubOperations {
     /// `get_collaborator_permission` for any username.
     /// `None` defaults to `CollaboratorPermission::Write`.
     collaborator_permission: Option<CollaboratorPermission>,
+    /// Bot login returned by `get_app_bot_login`; `None` means `release-regent[bot]`.
+    app_bot_login: Option<String>,
     /// Per-method error overrides.  Key is the method name string; value is the
     /// error message to return.  Takes precedence over global failure simulation.
     method_errors: HashMap<String, String>,
@@ -166,6 +168,7 @@ impl MockGitHubOperations {
             branches: HashMap::new(),
             pr_labels: Arc::new(RwLock::new(HashMap::new())),
             collaborator_permission: None,
+            app_bot_login: None,
             method_errors: HashMap::new(),
             upsert_file_calls: Arc::new(RwLock::new(Vec::new())),
             get_file_content_calls: Arc::new(RwLock::new(Vec::new())),
@@ -310,6 +313,7 @@ impl MockGitHubOperations {
             branches: HashMap::new(),
             pr_labels: Arc::new(RwLock::new(HashMap::new())),
             collaborator_permission: None,
+            app_bot_login: None,
             method_errors: HashMap::new(),
             upsert_file_calls: Arc::new(RwLock::new(Vec::new())),
             get_file_content_calls: Arc::new(RwLock::new(Vec::new())),
@@ -486,6 +490,14 @@ impl MockGitHubOperations {
         self
     }
 
+    /// Configure the bot login returned by `get_app_bot_login`
+    /// (for example `"my-regent[bot]"`). Defaults to `"release-regent[bot]"`.
+    #[must_use]
+    pub fn with_app_bot_login(mut self, login: &str) -> Self {
+        self.app_bot_login = Some(login.to_string());
+        self
+    }
+
     /// Configure a named method to return an error.
     ///
     /// This takes precedence over global failure simulation and lets tests
@@ -557,6 +569,7 @@ impl Clone for MockGitHubOperations {
             branches: self.branches.clone(),
             pr_labels: Arc::clone(&self.pr_labels),
             collaborator_permission: self.collaborator_permission.clone(),
+            app_bot_login: self.app_bot_login.clone(),
             method_errors: self.method_errors.clone(),
             upsert_file_calls: Arc::clone(&self.upsert_file_calls),
             get_file_content_calls: Arc::clone(&self.get_file_content_calls),
@@ -1652,6 +1665,22 @@ impl GitHubOperations for MockGitHubOperations {
         Ok(())
     }
 
+    async fn get_app_bot_login(&self) -> CoreResult<String> {
+        let method = "get_app_bot_login";
+        if let Some(msg) = self.method_errors.get(method) {
+            let error = CoreError::network(msg.clone());
+            self.record_call(method, "", CallResult::Error(error.to_string()))
+                .await;
+            return Err(error);
+        }
+        let login = self
+            .app_bot_login
+            .clone()
+            .unwrap_or_else(|| "release-regent[bot]".to_string());
+        self.record_call(method, "", CallResult::Success).await;
+        Ok(login)
+    }
+
     async fn get_installation_id_for_repo(&self, _owner: &str, _repo: &str) -> CoreResult<u64> {
         if let Some(msg) = self.method_errors.get("get_installation_id_for_repo") {
             return Err(CoreError::not_found(msg.clone()));
@@ -1674,6 +1703,7 @@ impl GitHubOperations for MockGitHubOperations {
             branches: self.branches.clone(),
             pr_labels: Arc::clone(&self.pr_labels),
             collaborator_permission: self.collaborator_permission.clone(),
+            app_bot_login: self.app_bot_login.clone(),
             method_errors: self.method_errors.clone(),
             upsert_file_calls: Arc::clone(&self.upsert_file_calls),
             get_file_content_calls: Arc::clone(&self.get_file_content_calls),

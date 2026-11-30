@@ -132,7 +132,13 @@ Pull request payloads must include `pull_request.head.repo.full_name` and
 pull requests whose head branch is in the base repository, so a payload where these are
 missing, empty, or different is ignored (or rejected for `release_pr_merged`). If you also
 supply `head.repo.id` and `base.repo.id`, they must be equal positive integers. Hand-written event
-files must set both names to the same value, for example `owner/repo`. See
+files must set both names to the same value, for example `owner/repo`.
+
+Release pull requests must also include `pull_request.user.login` set to the login of the
+App's bot identity, `{app-slug}[bot]` (for example `release-regent[bot]`). Release Regent only
+treats a pull request as a release PR when it was authored by its own App, so a payload where
+the login is missing, empty or different is ignored (or rejected for `release_pr_merged`). The
+comparison ignores ASCII case. See
 [Release branch ownership](../explanation/release-branch-ownership.md).
 
 ### Examples
