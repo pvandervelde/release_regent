@@ -22,7 +22,8 @@ allow_override = false
 ## Permissions
 
 The GitHub user posting the command must have **Write** or higher access to the repository.
-Comments from users with only Read access are ignored.
+If a user with less access posts a command, Release Regent replies with a comment saying that
+only collaborators with write access (or above) may use commands, and takes no other action.
 
 ---
 
@@ -59,7 +60,8 @@ When Release Regent receives this command on a **release PR**:
 ### Scope
 
 Only works on release PRs (PRs whose head branch matches the `release/v*` pattern). Posting
-this command on a regular feature PR has no effect.
+this command on any other PR makes Release Regent reply that `!set-version` must be posted on
+the active release PR; nothing is changed.
 
 ### Rejected below an outstanding override floor
 
@@ -124,16 +126,19 @@ honored rather than being silently dropped.
 
 ## Error handling
 
-If a command is syntactically invalid (e.g., `!set-version not-a-version` or
-`!release massive`), Release Regent posts a comment on the PR explaining the error. The
-original PR state is unchanged.
+A rejected command never changes the PR. Whether you see a reply on the PR depends on why the
+command was rejected:
 
-`!set-version` is also rejected, with an explanatory comment, if the pinned version is lower
-than an outstanding `rr:override-*` bump floor — see
-[Rejected below an outstanding override floor](#rejected-below-an-outstanding-override-floor)
-above.
+| Situation | Reason code | Reply posted on the PR? |
+| --- | --- | --- |
+| Malformed command, e.g. `!set-version not-a-version` or `!release massive` | `invalid_syntax` | No. The command is only logged and counted. |
+| Poster lacks write access | `insufficient_permission` | Yes, explaining that write access is required. |
+| `!set-version` posted on a PR that is not the release PR | `wrong_pr_type` | Yes, asking you to re-post on the release PR. |
+| `!set-version` version is not strictly greater than the current release, is below `0.0.1`, or is below an outstanding `rr:override-*` floor (see [Rejected below an outstanding override floor](#rejected-below-an-outstanding-override-floor)) | `invalid_version` | Yes, explaining the constraint. |
+| Commands are disabled (`allow_override = false`) | `commands_disabled` | No. |
 
-If the posting user lacks write access, the command is silently ignored.
+Because malformed commands get no reply, a typo in a command appears to do nothing on the PR.
+Check the server logs (see below) if a command seems to have been ignored.
 
 ---
 
@@ -142,3 +147,35 @@ If the posting user lacks write access, the command is silently ignored.
 Every command that Release Regent processes is recorded in the server logs with the repository,
 PR number, user, and the action taken. This provides an audit trail for compliance and
 debugging purposes.
+
+### Rejected commands
+
+Every rejected command is logged at `WARN` level with the message `command rejected` and these
+fields:
+
+| Field | Description |
+| --- | --- |
+| `repository` | The repository, as `owner/name` |
+| `pr_number` | The pull request number |
+| `actor` | The GitHub login of the user who posted the command |
+| `reason` | One of the reason codes below |
+
+Each rejection is also counted by the OpenTelemetry counter `release_regent.command.rejected`,
+which carries a single attribute, `reason`:
+
+| `reason` | Meaning |
+| --- | --- |
+| `insufficient_permission` | The poster does not have write access or above |
+| `invalid_syntax` | The comment has a line starting with `!set-version` or `!release` that is not a valid command |
+| `wrong_pr_type` | `!set-version` was posted on a PR that is not the release PR |
+| `commands_disabled` | A command was attempted while `allow_override = false` |
+| `invalid_version` | `!set-version` was given a version that is not greater than the current release, is below `0.0.1`, or is below an outstanding override floor |
+
+Only attempted commands are recorded, meaning comments with a line starting with `!set-version`
+or `!release`. Ordinary comments, comments from bot accounts, comments on PRs that are not open,
+and accepted commands are not logged or counted as rejections.
+
+> **Metric availability:** the counter is created on the global OpenTelemetry meter. It is a
+> no-op until the host process installs an OpenTelemetry `MeterProvider`, and the Release
+> Regent server does not install one yet. Until it does, the `WARN` log entries are the only
+> record of rejected commands; the metric is not exported anywhere.
