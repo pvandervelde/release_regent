@@ -376,3 +376,111 @@ async fn test_get_app_bot_login_404_is_an_error() {
 
     assert!(result.is_err());
 }
+
+// ---------------------------------------------------------------------------
+// get_app_bot_login: caching, body truncation, slug trimming (#223 review)
+// ---------------------------------------------------------------------------
+
+/// A successful lookup is cached: later calls (also on scoped clones) do not
+/// hit `GET /app` again.
+#[tokio::test]
+async fn test_get_app_bot_login_caches_success_across_calls_and_scoped_clients() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/app"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "slug": "release-regent" })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = make_app_client(&server);
+    assert_eq!(
+        client.get_app_bot_login().await.unwrap(),
+        "release-regent[bot]"
+    );
+    assert_eq!(
+        client.get_app_bot_login().await.unwrap(),
+        "release-regent[bot]"
+    );
+    let scoped = client.scoped_to(7);
+    assert_eq!(
+        scoped.get_app_bot_login().await.unwrap(),
+        "release-regent[bot]"
+    );
+
+    server.verify().await;
+}
+
+/// A failed lookup is not cached: the next call retries and can succeed.
+#[tokio::test]
+async fn test_get_app_bot_login_failure_is_not_cached() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/app"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("unavailable"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/app"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "slug": "release-regent" })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = make_app_client(&server);
+    assert!(client.get_app_bot_login().await.is_err());
+    assert_eq!(
+        client.get_app_bot_login().await.unwrap(),
+        "release-regent[bot]"
+    );
+
+    server.verify().await;
+}
+
+/// Long upstream error bodies are truncated before being embedded in the error.
+#[tokio::test]
+async fn test_get_app_bot_login_error_body_is_truncated() {
+    let long = "x".repeat(5_000);
+    for status in [401_u16, 503, 403] {
+        let err =
+            bot_login_with_response(ResponseTemplate::new(status).set_body_string(long.clone()))
+                .await
+                .unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.len() < 1_000,
+            "status {status}: error text must be bounded, was {} bytes",
+            text.len()
+        );
+        assert!(text.contains("truncated"), "status {status}: {text}");
+    }
+}
+
+/// Multi-byte bodies are truncated on a character boundary (no panic).
+#[tokio::test]
+async fn test_get_app_bot_login_error_body_truncation_respects_char_boundaries() {
+    let long = "é".repeat(5_000);
+    let err = bot_login_with_response(ResponseTemplate::new(503).set_body_string(long))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().len() < 1_000);
+}
+
+/// The trimmed slug is used when building the login.
+#[tokio::test]
+async fn test_get_app_bot_login_uses_trimmed_slug() {
+    let login = bot_login_with_response(
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({ "slug": "  my-regent \n" })),
+    )
+    .await;
+
+    assert_eq!(login.unwrap(), "my-regent[bot]");
+}
