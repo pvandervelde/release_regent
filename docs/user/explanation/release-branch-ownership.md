@@ -141,7 +141,10 @@ The PR status comment, the "release already queued" annotation on feature PR com
 routing of merged pull requests and the post-merge comment refresh apply the same rule: a PR
 on a `release/v*` branch that was not authored by the App is handled as an ordinary feature
 PR. If the App's own login cannot be looked up, the event fails (and can be retried) instead
-of guessing.
+of guessing. The one exception is the "release already queued" annotation, which is advisory:
+if the login cannot be looked up it is simply omitted (a warning is logged) and the rest of
+the status comment is still posted. The login is cached after the first successful lookup, so
+this costs at most one extra `GET /app` request per process.
 
 ## What happens to the branch after the release
 
