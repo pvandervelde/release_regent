@@ -587,7 +587,7 @@ impl<'a, G: GitHubOperations> ReleaseOrchestrator<'a, G> {
                     Ok(()) => true,
                     Err(reason) => {
                         if self.parse_version_from_branch(&pr.head.ref_name).is_some() {
-                            info!(
+                            warn!(
                                 pr_number = pr.number,
                                 head_ref = %pr.head.ref_name,
                                 reason = ?reason,

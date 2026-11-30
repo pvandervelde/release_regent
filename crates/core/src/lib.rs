@@ -644,7 +644,7 @@ where
                     &event.payload,
                     &bot_login,
                 ) {
-                    tracing::info!(
+                    tracing::warn!(
                         owner = %owner,
                         repo = %repo,
                         pr = pr_number,
@@ -728,7 +728,18 @@ where
                         &branch_prefix,
                         &version_prefix,
                     )
-                    .await?
+                    .await
+                    // The annotation is advisory: if the App's identity cannot be
+                    // resolved, claim no queued release (as when the search itself
+                    // fails) rather than fail the whole event. Nothing is ever
+                    // treated as a release PR without the author check.
+                    .unwrap_or_else(|e| {
+                        tracing::warn!(
+                            error = %e,
+                            "Failed to resolve the App bot login; assuming no queued release"
+                        );
+                        vec![]
+                    })
                     .into_iter()
                     .filter_map(|pr| {
                         release_automator::extract_version_from_branch(
