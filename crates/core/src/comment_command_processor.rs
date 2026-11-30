@@ -41,6 +41,7 @@ use tracing::{debug, info, warn, Instrument};
 
 pub use crate::versioning::BumpKind;
 use crate::{
+    command_rejection::CommandRejectionMetrics,
     release_orchestrator::{OrchestratorConfig, ReleaseOrchestrator},
     retry::retry_with_backoff,
     traits::{
@@ -125,6 +126,7 @@ pub struct CommentCommandConfig {
 pub struct CommentCommandProcessor<'a, G: GitHubOperations> {
     config: CommentCommandConfig,
     github: &'a G,
+    metrics: CommandRejectionMetrics,
 }
 
 impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
@@ -135,7 +137,19 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
     ///   orchestrator settings used when a `!set-version` command succeeds.
     /// - `github`: Borrowed reference to the `GitHubOperations` implementation.
     pub fn new(config: CommentCommandConfig, github: &'a G) -> Self {
-        Self { config, github }
+        Self {
+            config,
+            github,
+            metrics: CommandRejectionMetrics::from_global(),
+        }
+    }
+
+    /// Replace the rejected-command metrics recorder (defaults to the global
+    /// meter provider). Intended for tests and custom telemetry wiring.
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: CommandRejectionMetrics) -> Self {
+        self.metrics = metrics;
+        self
     }
 
     /// Retry a GitHub operation using this processor's configured
@@ -984,6 +998,14 @@ pub fn parse_comment_command(body: &str) -> CommentCommand {
     }
 
     CommentCommand::Unknown
+}
+
+/// Returns `true` when any line of `body`, trimmed and lowercased, starts with
+/// `!set-version` or `!release` — i.e. the author evidently attempted to issue
+/// a command, even if it is malformed.
+#[must_use]
+pub fn looks_like_command_attempt(_body: &str) -> bool {
+    unimplemented!("TDD stub: looks_like_command_attempt")
 }
 
 #[cfg(test)]
