@@ -6890,3 +6890,38 @@ async fn test_batch_refresh_bot_release_pr_is_queued_and_lookup_failure_skips_re
         .await;
     assert!(github.update_comment_calls.lock().await.is_empty());
 }
+
+/// If the bot login cannot be resolved while looking for a queued release, the
+/// feature PR status comment degrades to "no queued release" (as it already
+/// does when the search itself fails) instead of failing the whole event.
+#[tokio::test]
+async fn test_feature_pr_status_comment_degrades_to_no_queued_release_when_bot_login_lookup_fails()
+{
+    let bot_pr = make_open_pr_with_author(91, "release/v9.0.0", "s2", "release-regent[bot]");
+    let github = TestGitHubForLib::new_empty()
+        .with_bot_login_error()
+        .with_search_results(vec![bot_pr]);
+    let processor = processor_with_calc(&github, "1.3.0");
+    let event = opened_pr_event(
+        "a223-degrade",
+        make_pr_activity_payload(42, "abc1234", "feat/my-feature", "dev"),
+    );
+
+    processor
+        .handle_pull_request_activity(&event)
+        .await
+        .expect("annotation lookup failure must not fail the event");
+
+    let comments = github.issue_comments.lock().await;
+    assert_eq!(
+        comments.len(),
+        1,
+        "the feature comment must still be posted"
+    );
+    assert!(comments[0].1.contains("1.3.0"), "got: {}", comments[0].1);
+    assert!(
+        !comments[0].1.contains("9.0.0"),
+        "no queued release may be claimed; got: {}",
+        comments[0].1
+    );
+}
