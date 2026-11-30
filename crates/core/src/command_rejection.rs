@@ -31,15 +31,19 @@ impl CommandRejectionReason {
     /// Stable label value used for logs and the metric `reason` attribute.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
-        // TDD stub: behaviour intentionally not implemented yet.
-        unimplemented!()
+        match self {
+            Self::InsufficientPermission => "insufficient_permission",
+            Self::InvalidSyntax => "invalid_syntax",
+            Self::WrongPrType => "wrong_pr_type",
+            Self::CommandsDisabled => "commands_disabled",
+            Self::InvalidVersion => "invalid_version",
+        }
     }
 }
 
 /// Records rejected-command counts.
 #[derive(Debug, Clone)]
 pub struct CommandRejectionMetrics {
-    #[allow(dead_code)]
     counter: Counter<u64>,
 }
 
@@ -47,8 +51,6 @@ impl CommandRejectionMetrics {
     /// Build the counter from an explicit meter.
     #[must_use]
     pub fn new(meter: &Meter) -> Self {
-        // Construction only: lets default-constructed processors work while
-        // the behaviour (`record`, `as_str`) is still a stub.
         Self {
             counter: meter.u64_counter(COMMAND_REJECTED_METRIC).build(),
         }
@@ -61,9 +63,9 @@ impl CommandRejectionMetrics {
     }
 
     /// Add one to the counter with the `reason` attribute.
-    pub fn record(&self, _reason: CommandRejectionReason) {
-        let _ = KeyValue::new("reason", "");
-        unimplemented!("TDD stub: CommandRejectionMetrics::record")
+    pub fn record(&self, reason: CommandRejectionReason) {
+        self.counter
+            .add(1, &[KeyValue::new("reason", reason.as_str())]);
     }
 }
 

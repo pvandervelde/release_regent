@@ -41,7 +41,7 @@ use tracing::{debug, info, warn, Instrument};
 
 pub use crate::versioning::BumpKind;
 use crate::{
-    command_rejection::CommandRejectionMetrics,
+    command_rejection::{CommandRejectionMetrics, CommandRejectionReason},
     release_orchestrator::{OrchestratorConfig, ReleaseOrchestrator},
     retry::retry_with_backoff,
     traits::{
@@ -202,14 +202,6 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
     }
 
     async fn process_inner(&self, event: &ProcessingEvent) -> CoreResult<()> {
-        if !self.config.allow_override {
-            debug!(
-                event_id = %event.event_id,
-                "allow_override is false — silently ignoring comment event"
-            );
-            return Ok(());
-        }
-
         let owner = &event.repository.owner;
         let repo = &event.repository.name;
 
@@ -242,11 +234,38 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
             return Ok(());
         };
 
+        // Ignore comments from bot accounts — including our own — to prevent
+        // feedback loops where a posted reply triggers another webhook that
+        // we then process again.
+        if commenter_login.ends_with("[bot]") {
+            debug!(
+                event_id = %event.event_id,
+                commenter_login,
+                "Ignoring comment from bot account"
+            );
+            return Ok(());
+        }
+
+        if !self.config.allow_override {
+            debug!(
+                event_id = %event.event_id,
+                "allow_override is false — no GitHub calls will be made for this comment"
+            );
+            if looks_like_command_attempt(&comment_body) {
+                self.reject(
+                    owner,
+                    repo,
+                    issue_number,
+                    &commenter_login,
+                    CommandRejectionReason::CommandsDisabled,
+                );
+            }
+            return Ok(());
+        }
+
         // Parse the command first: if there is no recognised command in the
         // body there is nothing to do regardless of who posted it.  This
-        // prevents spurious rejection replies to ordinary PR comments and
-        // breaks the feedback loop caused by Release Regent responding to
-        // its own posted comments.
+        // prevents spurious rejection replies to ordinary PR comments.
         let command = parse_comment_command(&comment_body);
         debug!(
             event_id = %event.event_id,
@@ -255,18 +274,15 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
             "Parsed comment command"
         );
         if command == CommentCommand::Unknown {
-            return Ok(());
-        }
-
-        // Ignore comments from bot accounts — including our own — to prevent
-        // feedback loops where a posted reply triggers another webhook that
-        // we then process again.
-        if commenter_login.ends_with("[bot]") {
-            debug!(
-                event_id = %event.event_id,
-                commenter_login,
-                "Ignoring command from bot account"
-            );
+            if looks_like_command_attempt(&comment_body) {
+                self.reject(
+                    owner,
+                    repo,
+                    issue_number,
+                    &commenter_login,
+                    CommandRejectionReason::InvalidSyntax,
+                );
+            }
             return Ok(());
         }
 
@@ -282,11 +298,12 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
             )
             .await?;
         if !permission.can_issue_commands() {
-            warn!(
-                event_id = %event.event_id,
-                commenter_login,
-                ?permission,
-                "Command rejected: commenter has insufficient permission"
+            self.reject(
+                owner,
+                repo,
+                issue_number,
+                &commenter_login,
+                CommandRejectionReason::InsufficientPermission,
             );
             let rejection = format!(
                 "❌ **Release Regent**: @{commenter_login} — only collaborators with \
@@ -312,10 +329,32 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
                     issue_number,
                     &pinned_version,
                     &event.correlation_id,
+                    &commenter_login,
                 )
                 .await
             }
         }
+    }
+
+    /// Log (WARN) and count a rejected command. The single place every
+    /// rejection path reports through, so each rejection emits exactly one
+    /// `command rejected` event and one metric increment.
+    fn reject(
+        &self,
+        owner: &str,
+        repo: &str,
+        pr_number: u64,
+        actor: &str,
+        reason: CommandRejectionReason,
+    ) {
+        warn!(
+            repository = %format!("{owner}/{repo}"),
+            pr_number,
+            actor,
+            reason = reason.as_str(),
+            "command rejected"
+        );
+        self.metrics.record(reason);
     }
 
     /// Extract the fields needed to process a comment command from a webhook payload.
@@ -455,6 +494,7 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
         pr_number: u64,
         pinned_version: &SemanticVersion,
         correlation_id: &str,
+        actor: &str,
     ) -> CoreResult<()> {
         // Guard: only accept !set-version on the release PR (head branch release/v*).
         let pr = self
@@ -502,11 +542,12 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
                  release PR (branch `{branch_prefix}/v*`). Please re-post this \
                  command on the release PR."
             );
-            warn!(
+            self.reject(
+                owner,
+                repo,
                 pr_number,
-                head_branch = %pr.head.ref_name,
-                correlation_id,
-                "!set-version rejected: not on release PR"
+                actor,
+                CommandRejectionReason::WrongPrType,
             );
             return self.post_comment(owner, repo, pr_number, &rejection).await;
         }
@@ -522,11 +563,12 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
                      the specified version must be strictly greater than the current \
                      released version `{current}`."
                 );
-                warn!(
+                self.reject(
+                    owner,
+                    repo,
                     pr_number,
-                    pinned = %pinned_version,
-                    current = %current,
-                    "Rejecting !set-version: not greater than current released version"
+                    actor,
+                    CommandRejectionReason::InvalidVersion,
                 );
                 return self.post_comment(owner, repo, pr_number, &rejection).await;
             }
@@ -545,10 +587,12 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
                 "❌ **Release Regent**: `!set-version {pinned_version}` was rejected — \
                  the minimum allowed version is `0.0.1`."
             );
-            warn!(
+            self.reject(
+                owner,
+                repo,
                 pr_number,
-                pinned = %pinned_version,
-                "Rejecting !set-version: version is below minimum (0.0.1)"
+                actor,
+                CommandRejectionReason::InvalidVersion,
             );
             return self.post_comment(owner, repo, pr_number, &rejection).await;
         }
@@ -602,13 +646,12 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
                      `!set-version {floor_version}` or higher, or remove the `!release \
                      {kind_str}` override first."
                 );
-                warn!(
+                self.reject(
+                    owner,
+                    repo,
                     pr_number,
-                    pinned = %pinned_version,
-                    floor = %floor_version,
-                    floor_pr = floor_pr_number,
-                    correlation_id,
-                    "Rejecting !set-version: below outstanding override floor"
+                    actor,
+                    CommandRejectionReason::InvalidVersion,
                 );
                 return self.post_comment(owner, repo, pr_number, &rejection).await;
             }
@@ -1004,8 +1047,11 @@ pub fn parse_comment_command(body: &str) -> CommentCommand {
 /// `!set-version` or `!release` — i.e. the author evidently attempted to issue
 /// a command, even if it is malformed.
 #[must_use]
-pub fn looks_like_command_attempt(_body: &str) -> bool {
-    unimplemented!("TDD stub: looks_like_command_attempt")
+pub fn looks_like_command_attempt(body: &str) -> bool {
+    body.lines().any(|line| {
+        let lower = line.trim().to_lowercase();
+        lower.starts_with("!set-version") || lower.starts_with("!release")
+    })
 }
 
 #[cfg(test)]

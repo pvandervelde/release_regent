@@ -3307,8 +3307,7 @@ mod rejection_observability {
     }
 
     #[tokio::test]
-    async fn test_process_malformed_command_from_read_only_user_is_invalid_syntax_not_permission()
-    {
+    async fn test_process_malformed_command_from_read_only_user_is_invalid_syntax_not_permission() {
         let github = TestGitHub::new()
             .with_commenter_permission(CollaboratorPermission::Read)
             .await;
@@ -3589,7 +3588,9 @@ fn test_looks_like_command_attempt_command_on_later_line_returns_true() {
 
 #[test]
 fn test_looks_like_command_attempt_crlf_line_endings_returns_true() {
-    assert!(looks_like_command_attempt("hello\r\n!set-version 1.2.3\r\n"));
+    assert!(looks_like_command_attempt(
+        "hello\r\n!set-version 1.2.3\r\n"
+    ));
 }
 
 #[test]

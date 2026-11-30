@@ -87,12 +87,18 @@ fn test_as_str_insufficient_permission_returns_stable_label() {
 
 #[test]
 fn test_as_str_invalid_syntax_returns_stable_label() {
-    assert_eq!(CommandRejectionReason::InvalidSyntax.as_str(), "invalid_syntax");
+    assert_eq!(
+        CommandRejectionReason::InvalidSyntax.as_str(),
+        "invalid_syntax"
+    );
 }
 
 #[test]
 fn test_as_str_wrong_pr_type_returns_stable_label() {
-    assert_eq!(CommandRejectionReason::WrongPrType.as_str(), "wrong_pr_type");
+    assert_eq!(
+        CommandRejectionReason::WrongPrType.as_str(),
+        "wrong_pr_type"
+    );
 }
 
 #[test]
@@ -113,8 +119,7 @@ fn test_as_str_invalid_version_returns_stable_label() {
 
 #[test]
 fn test_as_str_all_reasons_are_pairwise_distinct() {
-    let labels: std::collections::BTreeSet<_> =
-        ALL_REASONS.iter().map(|r| r.as_str()).collect();
+    let labels: std::collections::BTreeSet<_> = ALL_REASONS.iter().map(|r| r.as_str()).collect();
     assert_eq!(labels.len(), ALL_REASONS.len());
 }
 
