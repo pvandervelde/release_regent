@@ -3525,6 +3525,34 @@ mod rejection_observability {
     }
 
     #[tokio::test]
+    #[traced_test]
+    async fn test_process_rejection_log_does_not_leak_comment_body() {
+        const SECRET: &str = "s3cr3t-token-ghp_LEAKCANARY";
+        for body in [
+            format!("!set-version {SECRET}"),
+            format!("!release {SECRET}"),
+            format!("hello\n!release {SECRET}\nmore {SECRET}"),
+        ] {
+            let github = TestGitHub::new();
+            let h = MetricsHarness::new();
+            let result = run(&github, &h, true, &event(&body)).await;
+            assert!(result.is_ok());
+            assert_eq!(h.total(), 1, "body must be rejected: {body}");
+        }
+        logs_assert(|lines: &[&str]| {
+            if !lines.iter().any(|l| l.contains("command rejected")) {
+                return Err("no rejection logged".to_string());
+            }
+            match lines.iter().find(|l| {
+                l.contains("command rejected") && l.to_lowercase().contains("leakcanary")
+            }) {
+                Some(l) => Err(format!("rejection log leaks comment body: {l}")),
+                None => Ok(()),
+            }
+        });
+    }
+
+    #[tokio::test]
     async fn test_process_with_default_metrics_still_acknowledges_rejection() {
         let github = TestGitHub::new();
         let processor = CommentCommandProcessor::new(default_config(true), &github);
@@ -3664,6 +3692,113 @@ mod command_attempt_properties {
         ) {
             let body = format!("{before}{ws}!release {suffix}{after}");
             prop_assert!(looks_like_command_attempt(&body));
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Unicode robustness of the comment parsers (#224 audit)
+//
+// `parse_comment_command` matches on the lowercased line but slices the
+// original, so characters whose lowercase form differs in byte length must
+// never cause a slicing panic.
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn test_parsers_do_not_panic_on_length_changing_lowercase_prefixes() {
+    // 'İ' (U+0130) lowercases to "i\u{307}" (3 bytes vs 2); 'K' (Kelvin sign)
+    // lowercases to ASCII 'k' (1 byte vs 3); 'ẞ' lowercases to 'ß'.
+    let cases = [
+        "İ!set-version 1.0.0",
+        "!set-versİon 1.0.0",
+        "!set-versİon",
+        "!relEase İ",
+        "!releaſe major",
+        "!SET-VERSION K1.0.0",
+        "!set-version \u{212A}",
+        "!releaseİ",
+        "!ẞet-version 1.0.0",
+        "\u{FEFF}!release major",
+        "!set-version\u{0130}\u{0130}\u{0130}",
+        "!release\u{0130}\u{0130}",
+    ];
+    for body in cases {
+        let attempt = looks_like_command_attempt(body);
+        let cmd = parse_comment_command(body);
+        if cmd != CommentCommand::Unknown {
+            assert!(attempt, "parsed command not flagged as attempt: {body:?}");
+        }
+    }
+}
+
+#[test]
+fn test_parsers_recognise_command_when_suffix_contains_length_changing_chars() {
+    // Prefix is plain ASCII, so slicing is safe and the command must parse.
+    assert_eq!(
+        parse_comment_command("!release MİNOR"),
+        CommentCommand::Unknown
+    );
+    assert!(looks_like_command_attempt("!release MİNOR"));
+}
+
+mod unicode_proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn tricky_char() -> impl Strategy<Value = char> {
+        prop_oneof![
+            Just('\u{130}'),
+            Just('\u{212A}'),
+            Just('\u{17F}'),
+            Just('\u{1E9E}'),
+            Just('\u{3A3}'),
+            Just('\u{FEFF}'),
+            Just('\u{200B}'),
+            Just('\u{A0}'),
+            Just('!'),
+            Just('\n'),
+            Just('\r'),
+            any::<char>(),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2000))]
+
+        /// Arbitrary unicode never panics either function, and anything parsed
+        /// as a command is flagged as an attempt.
+        #[test]
+        fn prop_arbitrary_unicode_never_panics_and_parse_implies_attempt(
+            s in proptest::collection::vec(tricky_char(), 0..40)
+                .prop_map(|v| v.into_iter().collect::<String>()),
+        ) {
+            let attempt = looks_like_command_attempt(&s);
+            if parse_comment_command(&s) != CommentCommand::Unknown {
+                prop_assert!(attempt);
+            }
+        }
+
+        /// Multi-byte characters mixed into/around the command prefixes.
+        #[test]
+        fn prop_unicode_near_command_prefix_never_panics(
+            lead in proptest::collection::vec(tricky_char(), 0..3)
+                .prop_map(|v| v.into_iter().collect::<String>()),
+            cmd in prop_oneof![Just("!set-version"), Just("!release"), Just("!SET-VERSION"), Just("!Release")],
+            mid in proptest::collection::vec(tricky_char(), 0..3)
+                .prop_map(|v| v.into_iter().collect::<String>()),
+            tail in "[a-zA-Z0-9. -]{0,8}",
+        ) {
+            for body in [
+                format!("{lead}{cmd}{mid}{tail}"),
+                format!("{cmd}{mid}{tail}"),
+                format!("{lead}{cmd} {tail}{mid}"),
+                format!("{}{mid}{}", &cmd[..cmd.len() / 2], &cmd[cmd.len() / 2..]),
+            ] {
+                let attempt = looks_like_command_attempt(&body);
+                if parse_comment_command(&body) != CommentCommand::Unknown {
+                    prop_assert!(attempt);
+                }
+            }
         }
     }
 }
