@@ -12,6 +12,14 @@ use tracing_test::traced_test;
 /// `std::env::set_var`/`remove_var` are not thread-safe when tests run in
 /// parallel (Rust's default). All env-var tests acquire this guard as their
 /// first statement so they run sequentially without data races.
+/// Single-threaded runtime so env-guarded tests need not hold a `std` mutex guard across `.await`.
+fn test_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime must build")
+}
+
 static ENV_LOCK: LazyLock<Mutex<()>> = LazyLock::new(Mutex::default);
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -157,18 +165,17 @@ const TEST_RSA_PRIVATE_KEY: &str = include_str!("../../github_client/test_key.pe
 ///
 /// The processor is constructed but never contacts the GitHub API during
 /// construction — token exchange only happens on the first API call.
-#[tokio::test]
-async fn test_build_server_processor_with_valid_credentials_succeeds() {
+#[test]
+fn test_build_server_processor_with_valid_credentials_succeeds() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_github_app_env_vars();
     std::env::set_var("GITHUB_APP_ID", "99999");
     std::env::set_var("GITHUB_PRIVATE_KEY", TEST_RSA_PRIVATE_KEY);
 
-    let result = build_server_processor(
+    let result = test_runtime().block_on(build_server_processor(
         "test-webhook-secret".to_string(),
         std::env::current_dir().expect("test process must have a current directory"),
-    )
-    .await;
+    ));
 
     std::env::remove_var("GITHUB_APP_ID");
     std::env::remove_var("GITHUB_PRIVATE_KEY");
@@ -183,18 +190,17 @@ async fn test_build_server_processor_with_valid_credentials_succeeds() {
 /// `build_server_processor` returns a `GitHub` error when the private key is
 /// not valid PEM — the error originates from key parsing, before any network
 /// call is made.
-#[tokio::test]
-async fn test_build_server_processor_with_invalid_pem_returns_github_error() {
+#[test]
+fn test_build_server_processor_with_invalid_pem_returns_github_error() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_github_app_env_vars();
     std::env::set_var("GITHUB_APP_ID", "99999");
     std::env::set_var("GITHUB_PRIVATE_KEY", "not-a-pem-key");
 
-    let result = build_server_processor(
+    let result = test_runtime().block_on(build_server_processor(
         "test-webhook-secret".to_string(),
         std::env::current_dir().expect("test process must have a current directory"),
-    )
-    .await;
+    ));
 
     std::env::remove_var("GITHUB_APP_ID");
     std::env::remove_var("GITHUB_PRIVATE_KEY");

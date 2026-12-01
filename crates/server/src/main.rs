@@ -688,9 +688,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // repositories served by this instance must use the same prefix.
     let default_orch = release_regent_core::release_orchestrator::OrchestratorConfig::default();
     let release_branch_prefix =
-        std::env::var("RELEASE_BRANCH_PREFIX").unwrap_or_else(|_| default_orch.branch_prefix);
-    let version_prefix =
-        std::env::var("VERSION_PREFIX").unwrap_or_else(|_| default_orch.version_prefix);
+        std::env::var("RELEASE_BRANCH_PREFIX").unwrap_or(default_orch.branch_prefix);
+    let version_prefix = std::env::var("VERSION_PREFIX").unwrap_or(default_orch.version_prefix);
     let (webhook_event_handler, event_source) = handler::create_webhook_components(
         allowed_patterns,
         excluded_patterns,

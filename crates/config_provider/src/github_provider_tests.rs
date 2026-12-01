@@ -481,13 +481,19 @@ use release_regent_core::{
     CoreError,
 };
 
+/// Lookup key for `get_file_content`: (owner, repo, path, ref).
+type FileKey = (String, String, String, String);
+
+/// Canned response: `Ok(Some(content))`, `Ok(None)` (absent) or `Err(msg)`.
+type FileResponse = Result<Option<String>, String>;
+
 /// State shared across clones of `TestGitHub` via `Arc<Mutex>`.
 struct TestGitHubState {
     /// Override for `get_installation_id_for_repo`. `None` → return `Err(GitHub)`.
     install_response: Option<u64>,
     /// Per-key response for `get_file_content`.
     /// Value is `Ok(Some(content))`, `Ok(None)` (absent), or `Err(msg)` (API error).
-    file_responses: GH2HashMap<(String, String, String, String), Result<Option<String>, String>>,
+    file_responses: GH2HashMap<FileKey, FileResponse>,
 }
 
 impl TestGitHubState {

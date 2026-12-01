@@ -165,7 +165,6 @@ impl ChangelogGenerator {
     /// Returns [`crate::errors::CoreError::ChangelogGeneration`] when the
     /// selected back-end fails (git-cliff processing error, subprocess failure, etc.).
     // CoreError is intentionally large; this is the established pattern throughout the codebase.
-    #[allow(clippy::result_large_err)]
     pub fn generate_changelog(
         &self,
         commits: &[ConventionalCommit],
@@ -204,7 +203,6 @@ impl ChangelogGenerator {
     /// - the deadline elapses before the process exits, or
     /// - the stdout is not valid UTF-8.
     // CoreError is intentionally large; this is the established pattern throughout the codebase.
-    #[allow(clippy::result_large_err)]
     fn generate_with_external(
         &self,
         command: &str,
@@ -306,7 +304,6 @@ impl ChangelogGenerator {
 
     /// Generate changelog using git-cliff-core.
     // CoreError is intentionally large; this is the established pattern throughout the codebase.
-    #[allow(clippy::result_large_err)]
     fn generate_with_git_cliff(
         &self,
         commits: &[ConventionalCommit],
@@ -410,7 +407,6 @@ impl ChangelogGenerator {
     /// Returns [`crate::errors::CoreError::ChangelogGeneration`] when the TOML template
     /// cannot be parsed by git-cliff-core.
     // CoreError is intentionally large; this is the established pattern throughout the codebase.
-    #[allow(clippy::result_large_err)]
     fn create_git_cliff_config() -> crate::errors::CoreResult<GitCliffConfig> {
         let config_toml = r#"
 [changelog]

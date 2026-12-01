@@ -900,18 +900,15 @@ where
                 }
 
                 // Level 5: Repo dotfile (reusing the already-fetched result).
-                match repo_result? {
-                    Some(mut rc) => {
-                        if !rc.locked_fields.is_empty() {
-                            tracing::warn!(
-                                repo = %format!("{owner}/{repo}"),
-                                "locked_fields in repository dotfile is ignored"
-                            );
-                            rc.locked_fields.clear();
-                        }
-                        result = merge_config_with_locks(result, rc, &locks);
+                if let Some(mut rc) = repo_result? {
+                    if !rc.locked_fields.is_empty() {
+                        tracing::warn!(
+                            repo = %format!("{owner}/{repo}"),
+                            "locked_fields in repository dotfile is ignored"
+                        );
+                        rc.locked_fields.clear();
                     }
-                    None => {}
+                    result = merge_config_with_locks(result, rc, &locks);
                 }
             }
             None => {

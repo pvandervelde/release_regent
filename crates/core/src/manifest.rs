@@ -150,7 +150,6 @@ pub struct ManifestFileConfig {
 /// assert!(out.contains("version = \"1.2.3\""));
 /// ```
 // CoreError is intentionally large; this is the established pattern throughout the codebase.
-#[allow(clippy::result_large_err)]
 pub fn update_manifest_content(
     content: &str,
     format: &ManifestFormat,
@@ -282,7 +281,6 @@ pub fn detect_standard_manifests(existing_paths: &[&str]) -> Vec<ManifestFileCon
 /// # Errors
 ///
 /// Returns [`CoreError::InvalidInput`] if `content` cannot be parsed as TOML.
-#[allow(clippy::result_large_err)]
 pub fn update_cargo_lock_workspace_version(content: &str, new_version: &str) -> CoreResult<String> {
     let mut doc: toml_edit::DocumentMut = content.parse().map_err(|e| {
         CoreError::invalid_input("manifest", format!("Failed to parse Cargo.lock: {e}"))
@@ -320,7 +318,6 @@ pub fn update_cargo_lock_workspace_version(content: &str, new_version: &str) -> 
 ///
 /// Each intermediate segment must be a TOML table.  The final segment must
 /// be an existing string value.
-#[allow(clippy::result_large_err)]
 fn update_toml(content: &str, key: &str, version: &str) -> CoreResult<String> {
     let mut doc: toml_edit::DocumentMut = content
         .parse()
@@ -413,7 +410,6 @@ fn update_toml(content: &str, key: &str, version: &str) -> CoreResult<String> {
 }
 
 /// Update a top-level string key in a JSON object.
-#[allow(clippy::result_large_err)]
 fn update_json(content: &str, key: &str, version: &str) -> CoreResult<String> {
     let mut value: serde_json::Value = serde_json::from_str(content)
         .map_err(|e| CoreError::invalid_input("manifest", format!("Failed to parse JSON: {e}")))?;
@@ -448,7 +444,6 @@ fn update_json(content: &str, key: &str, version: &str) -> CoreResult<String> {
 }
 
 /// Update a version string matched by a regex pattern with one capture group.
-#[allow(clippy::result_large_err)]
 fn update_plain_text(content: &str, pattern: &str, version: &str) -> CoreResult<String> {
     let re = regex::Regex::new(pattern).map_err(|e| {
         CoreError::invalid_input(

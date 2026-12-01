@@ -1406,7 +1406,7 @@ mod property_tests {
         fn prop_compile_repo_patterns_lowercases_arbitrary_literal_pattern(
             raw in "[A-Za-z][A-Za-z0-9_/-]{0,20}"
         ) {
-            let compiled = compile_repo_patterns("allowed_repos", &[raw.clone()])
+            let compiled = compile_repo_patterns("allowed_repos", std::slice::from_ref(&raw))
                 .expect("literal alnum/dash/slash pattern must always compile");
             prop_assert_eq!(compiled[0].as_str(), raw.to_lowercase());
         }

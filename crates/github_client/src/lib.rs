@@ -2336,8 +2336,8 @@ fn apply_tag_sorting(tags: &mut [GitTag], sort: TagSortOrder) {
     match sort {
         TagSortOrder::NameAsc => tags.sort_by(|a, b| a.name.cmp(&b.name)),
         TagSortOrder::NameDesc => tags.sort_by(|a, b| b.name.cmp(&a.name)),
-        TagSortOrder::CreationDateAsc => tags.sort_by(|a, b| a.created_at.cmp(&b.created_at)),
-        TagSortOrder::CreationDateDesc => tags.sort_by(|a, b| b.created_at.cmp(&a.created_at)),
+        TagSortOrder::CreationDateAsc => tags.sort_by_key(|t| t.created_at),
+        TagSortOrder::CreationDateDesc => tags.sort_by_key(|t| std::cmp::Reverse(t.created_at)),
         TagSortOrder::SemanticVersionAsc | TagSortOrder::SemanticVersionDesc => {
             // Semantic version sorting would require parsing
             // For now, fall back to name sorting

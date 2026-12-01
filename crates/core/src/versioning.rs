@@ -399,7 +399,6 @@ impl VersionCalculator {
     ///
     /// Returns [`CoreError::Versioning`] when version calculation logic fails.
     // CoreError is intentionally large; this is the established pattern throughout the codebase.
-    #[allow(clippy::result_large_err)]
     pub fn calculate_next_version(
         &self,
         commits: &[ConventionalCommit],
@@ -478,7 +477,6 @@ impl VersionCalculator {
     /// Returns [`CoreError::Versioning`] when the version string is empty, has wrong format,
     /// contains leading zeros, or has invalid pre-release/build metadata identifiers.
     // CoreError is intentionally large; this is the established pattern throughout the codebase.
-    #[allow(clippy::result_large_err)]
     pub fn parse_version(version_str: &str) -> CoreResult<SemanticVersion> {
         debug!(version_str, "Parsing version string");
 
@@ -537,7 +535,6 @@ impl VersionCalculator {
 
     /// Parse and validate a single version component
     // CoreError is intentionally large; this is the established pattern throughout the codebase.
-    #[allow(clippy::result_large_err)]
     fn parse_version_component(component: &str, component_name: &str) -> CoreResult<u64> {
         if component.is_empty() {
             return Err(CoreError::versioning(format!(
@@ -561,7 +558,6 @@ impl VersionCalculator {
 
     /// Validate pre-release version format
     // CoreError is intentionally large; this is the established pattern throughout the codebase.
-    #[allow(clippy::result_large_err)]
     fn validate_prerelease(prerelease: &str) -> CoreResult<()> {
         if prerelease.is_empty() {
             return Err(CoreError::versioning(
@@ -604,7 +600,6 @@ impl VersionCalculator {
 
     /// Validate build metadata format
     // CoreError is intentionally large; this is the established pattern throughout the codebase.
-    #[allow(clippy::result_large_err)]
     fn validate_build_metadata(build: &str) -> CoreResult<()> {
         if build.is_empty() {
             return Err(CoreError::versioning(

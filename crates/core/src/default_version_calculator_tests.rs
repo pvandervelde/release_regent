@@ -1,8 +1,6 @@
 use super::*;
 use crate::{
-    traits::version_calculator::{
-        CalculationOptions, CommitAnalysis, VersionBump, VersionContext, VersioningStrategy,
-    },
+    traits::version_calculator::{CommitAnalysis, VersionBump, VersionContext, VersioningStrategy},
     versioning::SemanticVersion,
 };
 use std::collections::HashMap;

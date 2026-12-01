@@ -824,7 +824,6 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
 /// `list_pull_requests_for_commit`, or `list_pr_labels` — a transient GitHub
 /// API failure must never be silently treated as "no floor outstanding".
 // CoreError is intentionally large; this is the established pattern throughout the codebase.
-#[allow(clippy::result_large_err)]
 pub(crate) async fn resolve_outstanding_override_floor<G>(
     github: &G,
     owner: &str,
@@ -923,7 +922,6 @@ where
 ///
 /// Propagates any [`crate::CoreError`] returned by `get_commits_between`,
 /// `list_pull_requests_for_commit`, or `list_pr_labels`.
-#[allow(clippy::result_large_err)]
 pub(crate) async fn collect_merged_prs_with_override_labels<G>(
     github: &G,
     owner: &str,

@@ -6,5 +6,4 @@
 fn test_placeholder() {
     // Placeholder to maintain file structure
     // Release operations tested via GitHubOperations trait integration tests
-    assert!(true);
 }

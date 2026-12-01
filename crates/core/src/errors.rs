@@ -47,7 +47,7 @@ pub enum CoreError {
     #[error("Authentication error: {message}")]
     Authentication {
         message: String,
-        context: Option<ErrorContext>,
+        context: Option<Box<ErrorContext>>,
     },
 
     /// Optimistic-lock / concurrent-modification conflict
@@ -60,14 +60,14 @@ pub enum CoreError {
     Conflict {
         /// Human-readable description of the conflicting resource
         resource: String,
-        context: Option<ErrorContext>,
+        context: Option<Box<ErrorContext>>,
     },
 
     /// Changelog generation errors
     #[error("Changelog generation failed: {message}")]
     ChangelogGeneration {
         message: String,
-        context: Option<ErrorContext>,
+        context: Option<Box<ErrorContext>>,
         #[source]
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
@@ -76,7 +76,7 @@ pub enum CoreError {
     #[error("Configuration error: {message}")]
     Config {
         message: String,
-        context: Option<ErrorContext>,
+        context: Option<Box<ErrorContext>>,
         #[source]
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
@@ -86,14 +86,14 @@ pub enum CoreError {
     GitHub {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
-        context: Option<ErrorContext>,
+        context: Option<Box<ErrorContext>>,
     },
 
     /// Internal state inconsistency
     #[error("Internal state error: {message}")]
     InternalState {
         message: String,
-        context: Option<ErrorContext>,
+        context: Option<Box<ErrorContext>>,
         #[source]
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
@@ -103,7 +103,7 @@ pub enum CoreError {
     InvalidInput {
         field: String,
         message: String,
-        context: Option<ErrorContext>,
+        context: Option<Box<ErrorContext>>,
     },
 
     /// I/O errors (file operations, network, etc.)
@@ -124,7 +124,7 @@ pub enum CoreError {
     #[error("Network error: {message}")]
     Network {
         message: String,
-        context: Option<ErrorContext>,
+        context: Option<Box<ErrorContext>>,
         #[source]
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
@@ -133,7 +133,7 @@ pub enum CoreError {
     #[error("Not found: {resource}")]
     NotFound {
         resource: String,
-        context: Option<ErrorContext>,
+        context: Option<Box<ErrorContext>>,
     },
 
     /// Operation not supported in current context
@@ -141,7 +141,7 @@ pub enum CoreError {
     NotSupported {
         operation: String,
         context: String,
-        error_context: Option<ErrorContext>,
+        error_context: Option<Box<ErrorContext>>,
     },
 
     /// Rate limiting errors
@@ -149,7 +149,7 @@ pub enum CoreError {
     RateLimit {
         message: String,
         retry_after_seconds: Option<u64>,
-        context: Option<ErrorContext>,
+        context: Option<Box<ErrorContext>>,
     },
 
     /// Timeout errors
@@ -157,7 +157,7 @@ pub enum CoreError {
     Timeout {
         operation: String,
         duration_ms: u64,
-        context: Option<ErrorContext>,
+        context: Option<Box<ErrorContext>>,
     },
 
     /// TOML parsing errors
@@ -172,14 +172,14 @@ pub enum CoreError {
     Validation {
         field: String,
         message: String,
-        context: Option<ErrorContext>,
+        context: Option<Box<ErrorContext>>,
     },
 
     /// Version calculation errors
     #[error("Version calculation failed: {reason}")]
     Versioning {
         reason: String,
-        context: Option<ErrorContext>,
+        context: Option<Box<ErrorContext>>,
         #[source]
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
@@ -189,7 +189,7 @@ pub enum CoreError {
     Webhook {
         stage: String,
         message: String,
-        context: Option<ErrorContext>,
+        context: Option<Box<ErrorContext>>,
         #[source]
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
@@ -209,7 +209,7 @@ impl CoreError {
     pub fn config_with_context(message: impl Into<String>, context: ErrorContext) -> Self {
         Self::Config {
             message: message.into(),
-            context: Some(context),
+            context: Some(Box::new(context)),
             source: None,
         }
     }
@@ -239,7 +239,7 @@ impl CoreError {
     pub fn internal_state_with_context(message: impl Into<String>, context: ErrorContext) -> Self {
         Self::InternalState {
             message: message.into(),
-            context: Some(context),
+            context: Some(Box::new(context)),
             source: None,
         }
     }
@@ -262,7 +262,7 @@ impl CoreError {
         Self::InvalidInput {
             field: field.into(),
             message: message.into(),
-            context: Some(context),
+            context: Some(Box::new(context)),
         }
     }
 
@@ -284,7 +284,7 @@ impl CoreError {
         Self::NotSupported {
             operation: operation.into(),
             context: context.into(),
-            error_context: Some(error_context),
+            error_context: Some(Box::new(error_context)),
         }
     }
 
@@ -301,7 +301,7 @@ impl CoreError {
     pub fn versioning_with_context(reason: impl Into<String>, context: ErrorContext) -> Self {
         Self::Versioning {
             reason: reason.into(),
-            context: Some(context),
+            context: Some(Box::new(context)),
             source: None,
         }
     }
@@ -322,7 +322,7 @@ impl CoreError {
     ) -> Self {
         Self::ChangelogGeneration {
             message: message.into(),
-            context: Some(context),
+            context: Some(Box::new(context)),
             source: None,
         }
     }
@@ -346,7 +346,7 @@ impl CoreError {
         Self::Webhook {
             stage: stage.into(),
             message: message.into(),
-            context: Some(context),
+            context: Some(Box::new(context)),
             source: None,
         }
     }
@@ -369,7 +369,7 @@ impl CoreError {
         Self::Validation {
             field: field.into(),
             message: message.into(),
-            context: Some(context),
+            context: Some(Box::new(context)),
         }
     }
 
@@ -414,7 +414,7 @@ impl CoreError {
     pub fn conflict_with_context(resource: impl Into<String>, context: ErrorContext) -> Self {
         Self::Conflict {
             resource: resource.into(),
-            context: Some(context),
+            context: Some(Box::new(context)),
         }
     }
 
@@ -462,7 +462,7 @@ impl CoreError {
     {
         Self::GitHub {
             source: Box::new(error),
-            context: Some(context),
+            context: Some(Box::new(context)),
         }
     }
 
@@ -483,8 +483,8 @@ impl CoreError {
             | Self::Authentication { context, .. }
             | Self::Conflict { context, .. }
             | Self::RateLimit { context, .. }
-            | Self::NotFound { context, .. } => context.as_ref(),
-            Self::NotSupported { error_context, .. } => error_context.as_ref(),
+            | Self::NotFound { context, .. } => context.as_deref(),
+            Self::NotSupported { error_context, .. } => error_context.as_deref(),
             _ => None,
         }
     }

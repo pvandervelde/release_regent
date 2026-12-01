@@ -19,7 +19,7 @@ use crate::{
         },
         github_operations::{
             CreatePullRequestParams, CreateReleaseParams, GitHubOperations, GitUser as GHGitUser,
-            Label, PullRequest, Release, Repository, Tag, UpdateReleaseParams,
+            Label, PullRequest, Release, Tag, UpdateReleaseParams,
         },
         version_calculator::{VersionCalculator, VersionContext, VersioningStrategy},
     },
@@ -140,29 +140,6 @@ impl crate::traits::git_operations::GitOperations for StubGitHub {
             private: false,
             description: None,
         })
-    }
-}
-
-fn stub_repo() -> Repository {
-    Repository {
-        id: 1,
-        name: "repo".to_string(),
-        full_name: "owner/repo".to_string(),
-        owner: "owner".to_string(),
-        description: None,
-        private: false,
-        default_branch: "main".to_string(),
-        clone_url: "https://github.com/owner/repo.git".to_string(),
-        ssh_url: "git@github.com:owner/repo.git".to_string(),
-        homepage: None,
-    }
-}
-
-fn stub_git_user() -> GHGitUser {
-    GHGitUser {
-        name: "bot".to_string(),
-        email: "bot@example.com".to_string(),
-        login: Some("bot".to_string()),
     }
 }
 

@@ -135,18 +135,6 @@ impl TestGitHub {
         self
     }
 
-    /// Make all `search_pull_requests` calls return a network error.
-    async fn with_search_error(self) -> Self {
-        self.state.lock().await.search_returns_error = true;
-        self
-    }
-
-    /// Make the next `create_branch` call fail with `CoreError::Conflict`.
-    async fn with_next_create_branch_conflict(self) -> Self {
-        self.state.lock().await.next_create_branch_conflict = true;
-        self
-    }
-
     /// Pre-set the collaborator permission returned for any username.
     async fn with_commenter_permission(self, permission: CollaboratorPermission) -> Self {
         self.state.lock().await.commenter_permission = Some(permission);
@@ -3543,9 +3531,10 @@ mod rejection_observability {
             if !lines.iter().any(|l| l.contains("command rejected")) {
                 return Err("no rejection logged".to_string());
             }
-            match lines.iter().find(|l| {
-                l.contains("command rejected") && l.to_lowercase().contains("leakcanary")
-            }) {
+            match lines
+                .iter()
+                .find(|l| l.contains("command rejected") && l.to_lowercase().contains("leakcanary"))
+            {
                 Some(l) => Err(format!("rejection log leaks comment body: {l}")),
                 None => Ok(()),
             }

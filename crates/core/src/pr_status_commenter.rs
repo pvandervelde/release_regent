@@ -48,7 +48,6 @@ pub(crate) const PR_STATUS_MARKER: &str = "<!-- release-regent:pr-status -->";
 /// upsert_pr_status_comment(&github, "owner", "repo", 42, &body).await?;
 /// ```
 // CoreError is intentionally large; this is the project-wide pattern.
-#[allow(clippy::result_large_err)]
 pub(crate) async fn upsert_pr_status_comment<G: GitHubOperations>(
     github: &G,
     owner: &str,

@@ -430,7 +430,6 @@ impl<'a, G: GitHubOperations + Send + Sync> ReleaseAutomator<'a, G> {
 // `CoreError` is a large enum used uniformly throughout the codebase.
 // The same allow is applied to `extract_version_from_branch` and other free
 // functions in this file for the same reason.
-#[allow(clippy::result_large_err)]
 fn extract_payload_fields(event: &ProcessingEvent) -> CoreResult<(String, String, String, String)> {
     let branch = event
         .payload
@@ -520,7 +519,6 @@ fn extract_payload_fields(event: &ProcessingEvent) -> CoreResult<(String, String
 // Boxing it would require changing the entire `CoreResult<T>` type alias — a
 // project-wide refactor. Allow the lint here as it is consistent with the
 // existing pattern in `release_orchestrator.rs` and other modules.
-#[allow(clippy::result_large_err)]
 pub fn extract_version_from_branch(
     branch: &str,
     branch_prefix: &str,
@@ -594,7 +592,6 @@ pub fn extract_version_from_branch(
 // Boxing it would require changing the entire `CoreResult<T>` type alias — a
 // project-wide refactor. Allow the lint here as it is consistent with the
 // existing pattern.
-#[allow(clippy::result_large_err)]
 pub fn extract_version_from_pr(
     branch: &str,
     title: &str,

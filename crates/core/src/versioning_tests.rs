@@ -287,15 +287,15 @@ fn test_parse_conventional_commit_basic() {
     assert_eq!(parsed.len(), 3);
     assert_eq!(parsed[0].commit_type, "feat");
     assert_eq!(parsed[0].description, "add user authentication");
-    assert_eq!(parsed[0].breaking_change, false);
+    assert!(!parsed[0].breaking_change);
 
     assert_eq!(parsed[1].commit_type, "fix");
     assert_eq!(parsed[1].description, "resolve login bug");
-    assert_eq!(parsed[1].breaking_change, false);
+    assert!(!parsed[1].breaking_change);
 
     assert_eq!(parsed[2].commit_type, "docs");
     assert_eq!(parsed[2].description, "update README");
-    assert_eq!(parsed[2].breaking_change, false);
+    assert!(!parsed[2].breaking_change);
 }
 
 #[test]
@@ -340,12 +340,12 @@ fn test_parse_conventional_commit_breaking_change_exclamation() {
 
     assert_eq!(parsed.len(), 2);
     assert_eq!(parsed[0].commit_type, "feat");
-    assert_eq!(parsed[0].breaking_change, true);
+    assert!(parsed[0].breaking_change);
     assert_eq!(parsed[0].description, "remove deprecated API");
 
     assert_eq!(parsed[1].commit_type, "fix");
     assert_eq!(parsed[1].scope, Some("auth".to_string()));
-    assert_eq!(parsed[1].breaking_change, true);
+    assert!(parsed[1].breaking_change);
     assert_eq!(parsed[1].description, "change authentication flow");
 }
 
@@ -366,11 +366,11 @@ fn test_parse_conventional_commit_breaking_change_footer() {
 
     assert_eq!(parsed.len(), 2);
     assert_eq!(parsed[0].commit_type, "feat");
-    assert_eq!(parsed[0].breaking_change, true);
+    assert!(parsed[0].breaking_change);
     assert_eq!(parsed[0].description, "add new feature");
 
     assert_eq!(parsed[1].commit_type, "fix");
-    assert_eq!(parsed[1].breaking_change, true);
+    assert!(parsed[1].breaking_change);
     assert_eq!(parsed[1].description, "bug fix");
 }
 
@@ -388,15 +388,15 @@ fn test_parse_non_conventional_commit() {
     // Non-conventional commits should be treated as "chore"
     assert_eq!(parsed[0].commit_type, "chore");
     assert_eq!(parsed[0].description, "Update README file");
-    assert_eq!(parsed[0].breaking_change, false);
+    assert!(!parsed[0].breaking_change);
 
     assert_eq!(parsed[1].commit_type, "chore");
     assert_eq!(parsed[1].description, "random commit message");
-    assert_eq!(parsed[1].breaking_change, false);
+    assert!(!parsed[1].breaking_change);
 
     assert_eq!(parsed[2].commit_type, "chore");
     assert_eq!(parsed[2].description, "");
-    assert_eq!(parsed[2].breaking_change, false);
+    assert!(!parsed[2].breaking_change);
 }
 
 // Enhanced semantic version parsing tests
@@ -1130,7 +1130,7 @@ mod cross_calculator_consistency {
     };
     use crate::traits::github_operations::{
         CollaboratorPermission, CreatePullRequestParams, CreateReleaseParams, GitHubOperations,
-        GitUser, Label, PullRequest, Release, Repository, Tag, UpdateReleaseParams,
+        GitUser, Label, PullRequest, Release, Tag, UpdateReleaseParams,
     };
     use crate::traits::version_calculator::{
         VersionBump, VersionCalculator as VersionCalculatorTrait,
@@ -1743,7 +1743,7 @@ mod bump_kind_ordering_tests {
                     }
                     // The maximum must itself have been present in the input.
                     prop_assert!(
-                        kinds.iter().any(|k| *k == found),
+                        kinds.contains(&found),
                         "returned maximum {found:?} was not present in the input"
                     );
                 }
@@ -1769,7 +1769,7 @@ mod bump_kind_ordering_tests {
             fn prop_highest_bump_kind_major_always_wins_when_present(
                 kinds in prop::collection::vec(bump_kind_strategy(), 1..10)
             ) {
-                let has_major = kinds.iter().any(|k| *k == BumpKind::Major);
+                let has_major = kinds.contains(&BumpKind::Major);
                 let result = highest_bump_kind(kinds);
                 if has_major {
                     prop_assert_eq!(result, Some(BumpKind::Major));
