@@ -10,7 +10,9 @@
 //! |-------------------------------|-------------------------|----------------------------------------------------------------|
 //! | `!set-version X.Y.Z`          | version > current tag   | Invokes `ReleaseOrchestrator` with pinned ver                  |
 //! | `!set-version X.Y.Z`          | version ≤ current tag   | Posts rejection comment; acknowledges event                    |
-//! | `!release major/minor/patch`  | always (stub)           | Posts "not yet supported" comment; acknowledges event          |
+//! | `!release major/minor/patch`  | feature PR              | Applies `rr:override-*` label; posts confirmation              |
+//! | `!release major/minor/patch`  | release PR              | Rejected (`wrong_pr_type`); posts a "use the feature PR" reply |
+//! | any command                   | commenter lacks write   | Rejected (`insufficient_permission`); **no** PR comment        |
 //!
 //! ## Guards
 //!
@@ -20,7 +22,26 @@
 //!
 //! Comments posted on **closed** pull requests are similarly ignored —
 //! the open/closed state is read from `payload["issue"]["state"]` — so that
-//! stale comments do not trigger spurious version changes.
+//! stale comments do not trigger spurious version changes. Non-open PRs are
+//! never recorded: no rejection is logged and no metric is incremented.
+//!
+//! Commands from users without write access are rejected **silently**: the
+//! rejection is logged and counted but no PR comment is posted and no PR
+//! lookup is made.
+//!
+//! `!release` and `!set-version` share one release-PR check: the PR head ref
+//! must start with `{branch_prefix}/v`, the head repository must be the base
+//! repository, and the PR must be authored by this GitHub App's bot identity.
+//! `!set-version` is only accepted on the release PR; `!release` is rejected
+//! there and belongs on the feature PR. A failed PR or bot-login lookup is
+//! propagated as an error (fail closed) and nothing is recorded.
+//!
+//! ## Rejection logging and metrics
+//!
+//! Every rejected command (disabled overrides, invalid syntax, insufficient
+//! permission, wrong PR type, invalid version) goes through one place and
+//! emits exactly one `command rejected` WARN event and one increment of the
+//! rejected-command counter, labelled by [`CommandRejectionReason`].
 //!
 //! ## Payload Structure
 //!
@@ -45,8 +66,9 @@ use crate::{
     release_orchestrator::{OrchestratorConfig, ReleaseOrchestrator},
     retry::retry_with_backoff,
     traits::{
-        event_source::ProcessingEvent, git_operations::GetCommitsOptions,
-        github_operations::GitHubOperations,
+        event_source::ProcessingEvent,
+        git_operations::GetCommitsOptions,
+        github_operations::{GitHubOperations, PullRequest},
     },
     versioning::{
         apply_bump_floor, highest_bump_kind, resolve_current_version, SemanticVersion,
@@ -305,13 +327,9 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
                 &commenter_login,
                 CommandRejectionReason::InsufficientPermission,
             );
-            let rejection = format!(
-                "❌ **Release Regent**: @{commenter_login} — only collaborators with \
-                 write access (or above) may use Release Regent commands."
-            );
-            return self
-                .post_comment(owner, repo, issue_number, &rejection)
-                .await;
+            // Silent: no PR comment, so unauthorised users cannot make the
+            // App post noise or probe for its behaviour.
+            return Ok(());
         }
 
         match command {
@@ -319,8 +337,15 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
             // unreachable but kept to satisfy exhaustiveness.
             CommentCommand::Unknown => Ok(()),
             CommentCommand::ReleaseBump(kind) => {
-                self.handle_release_bump(owner, repo, issue_number, &kind, &event.correlation_id)
-                    .await
+                self.handle_release_bump(
+                    owner,
+                    repo,
+                    issue_number,
+                    &kind,
+                    &event.correlation_id,
+                    &commenter_login,
+                )
+                .await
             }
             CommentCommand::SetVersion(pinned_version) => {
                 self.handle_set_version(
@@ -384,6 +409,10 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
 
     /// Handle a validated `!release major|minor|patch` command.
     ///
+    /// Rejected with [`CommandRejectionReason::WrongPrType`] (one WARN, one
+    /// metric, one reply pointing at the feature PR, no label changes) when the
+    /// PR is the release PR; lookup failures propagate and record nothing.
+    ///
     /// Removes any existing `rr:override-*` labels from the commented-upon PR
     /// (idempotent), applies the new override label, then posts a confirmation
     /// comment explaining the effect.  All errors from label operations are
@@ -396,7 +425,27 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
         pr_number: u64,
         kind: &BumpKind,
         correlation_id: &str,
+        actor: &str,
     ) -> CoreResult<()> {
+        // Guard: `!release` overrides belong on the feature PR. Reject on the
+        // release PR itself (the override label would never be read there).
+        let (_pr, is_release_pr) = self
+            .fetch_pr_and_classify(owner, repo, pr_number, correlation_id, "!release")
+            .await?;
+        if is_release_pr {
+            self.reject(
+                owner,
+                repo,
+                pr_number,
+                actor,
+                CommandRejectionReason::WrongPrType,
+            );
+            let rejection = "⚠️ **Release Regent**: `!release` cannot be used on the release PR. \
+                 Please post `!release major|minor|patch` on the feature PR whose changes \
+                 should raise the bump instead."
+                .to_string();
+            return self.post_comment(owner, repo, pr_number, &rejection).await;
+        }
         // Determine which label corresponds to this bump kind.
         let new_label = match kind {
             BumpKind::Major => OVERRIDE_LABEL_MAJOR,
@@ -497,46 +546,11 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
         actor: &str,
     ) -> CoreResult<()> {
         // Guard: only accept !set-version on the release PR (head branch release/v*).
-        let pr = self
-            .retry("get_pull_request", Some(correlation_id), || {
-                self.github.get_pull_request(owner, repo, pr_number)
-            })
+        let (pr, is_release_pr) = self
+            .fetch_pr_and_classify(owner, repo, pr_number, correlation_id, "!set-version")
             .await?;
-        let branch_prefix = &self.config.orchestrator_config.branch_prefix;
-        let release_head_prefix = format!("{branch_prefix}/v");
-        let head_repo_check = crate::release_automator::release_pr_head_repo_rejection(&pr);
-        if let Err(reason) = &head_repo_check {
-            warn!(
-                pr_number,
-                head_branch = %pr.head.ref_name,
-                reason = ?reason,
-                correlation_id,
-                "!set-version: ignoring release branch pattern match: PR head is not in the base repository"
-            );
-        }
-        // Only a PR authored by the App's bot identity is a release PR (#223).
-        // The lookup is skipped for PRs that already fail the cheaper checks; a
-        // lookup failure fails closed and propagates.
-        let author_check =
-            if !pr.head.ref_name.starts_with(&release_head_prefix) || head_repo_check.is_err() {
-                Ok(())
-            } else {
-                let bot_login = self.github.get_app_bot_login().await?;
-                crate::release_automator::release_pr_author_rejection(&pr, &bot_login)
-            };
-        if let Err(reason) = &author_check {
-            warn!(
-                pr_number,
-                head_branch = %pr.head.ref_name,
-                reason = ?reason,
-                correlation_id,
-                "!set-version: ignoring release branch pattern match: PR was not authored by this GitHub App"
-            );
-        }
-        if !pr.head.ref_name.starts_with(&release_head_prefix)
-            || head_repo_check.is_err()
-            || author_check.is_err()
-        {
+        if !is_release_pr {
+            let branch_prefix = &self.config.orchestrator_config.branch_prefix;
             let rejection = format!(
                 "⚠️ **Release Regent**: `!set-version` must be posted on the active \
                  release PR (branch `{branch_prefix}/v*`). Please re-post this \
@@ -697,6 +711,66 @@ impl<'a, G: GitHubOperations + Send + Sync> CommentCommandProcessor<'a, G> {
         );
         self.post_comment(owner, repo, pr_number, &confirmation)
             .await
+    }
+
+    /// Fetch the commented-upon PR and decide whether it is the release PR.
+    ///
+    /// A PR is the release PR only when all of the following hold:
+    /// - its head ref starts with `{branch_prefix}/v`;
+    /// - its head repository is the base repository (not a fork);
+    /// - it was authored by this GitHub App's bot identity (#223).
+    ///
+    /// The bot-login lookup is skipped for PRs that already fail the cheaper
+    /// checks. Fork and non-App-author lookalikes emit a diagnostic warning
+    /// (which deliberately does not use the `command rejected` phrase; the
+    /// caller reports the rejection through [`Self::reject`]).
+    ///
+    /// # Errors
+    ///
+    /// Propagates `get_pull_request` and `get_app_bot_login` failures (fail
+    /// closed): the caller must record nothing in that case.
+    async fn fetch_pr_and_classify(
+        &self,
+        owner: &str,
+        repo: &str,
+        pr_number: u64,
+        correlation_id: &str,
+        command: &str,
+    ) -> CoreResult<(PullRequest, bool)> {
+        let pr = self
+            .retry("get_pull_request", Some(correlation_id), || {
+                self.github.get_pull_request(owner, repo, pr_number)
+            })
+            .await?;
+        let release_head_prefix = format!("{}/v", self.config.orchestrator_config.branch_prefix);
+        if !pr.head.ref_name.starts_with(&release_head_prefix) {
+            return Ok((pr, false));
+        }
+        if let Err(reason) = crate::release_automator::release_pr_head_repo_rejection(&pr) {
+            warn!(
+                pr_number,
+                command,
+                head_branch = %pr.head.ref_name,
+                reason = ?reason,
+                correlation_id,
+                "ignoring release branch pattern match: PR head is not in the base repository"
+            );
+            return Ok((pr, false));
+        }
+        let bot_login = self.github.get_app_bot_login().await?;
+        if let Err(reason) = crate::release_automator::release_pr_author_rejection(&pr, &bot_login)
+        {
+            warn!(
+                pr_number,
+                command,
+                head_branch = %pr.head.ref_name,
+                reason = ?reason,
+                correlation_id,
+                "ignoring release branch pattern match: PR was not authored by this GitHub App"
+            );
+            return Ok((pr, false));
+        }
+        Ok((pr, true))
     }
 
     /// Format the confirmation comment posted after a successful `!set-version` run.
