@@ -316,8 +316,9 @@ not be called.
 - The event is acknowledged without error.
 
 **BA-27**: A `!release` or `!set-version` command from a user without sufficient repository
-permissions must produce a rejection comment identifying the commenter and must not modify
-any PR or invoke the orchestrator.
+permissions must be rejected silently: no comment is posted on the PR, and no PR is modified
+and the orchestrator is not invoked. (Amended for #224: previously a `❌` rejection comment
+was posted. The rejection is still logged and counted, see BA-76.)
 
 *Preconditions*:
 
@@ -329,11 +330,40 @@ any PR or invoke the orchestrator.
 *Expected*:
 
 - `get_collaborator_permission` is called and returns `Read`.
-- A comment is posted on PR #88 containing `❌` and explaining that only collaborators
-  with Write access or above may use Release Regent commands.
+- **No** comment is posted on PR #88 (the user is not told anything, so unauthorized users
+  cannot make the App post noise or probe its behavior).
+- `get_pull_request` is not called.
 - No label is added to or removed from any PR.
 - The `ReleaseOrchestrator` is **not** called.
+- One `command rejected` WARN event with `reason = "insufficient_permission"` is logged and
+  the rejected-command counter is incremented once (BA-76).
 - The event is acknowledged without error.
+
+**BA-27a**: A `!release` command posted on the release PR must be rejected with a reply
+pointing the commenter to the feature PR; no label may change.
+
+*Preconditions*:
+
+- `allow_override = true`.
+- Open PR #91 with head branch `release/v1.3.0`, same-repository head, authored by the
+  Release Regent GitHub App bot (the same release-PR definition as the `!set-version` guard,
+  see BA-26).
+- Commenter has Write access.
+
+*Sequence*: Contributor posts `!release major` on PR #91.
+
+*Expected*:
+
+- A comment is posted on PR #91 containing `⚠️` and instructing the commenter to post
+  `!release` on the feature PR instead.
+- No label is added to or removed from any PR.
+- One `command rejected` WARN event with `reason = "wrong_pr_type"` is logged and the counter
+  is incremented once (BA-76).
+- The event is acknowledged without error.
+
+*Lookalike branches*: A PR whose head branch starts with `release/v` but whose head
+repository is a fork, or which is not authored by the App bot, is a feature PR; `!release`
+on it is accepted as in BA-19.
 
 **BA-28**: When a release PR is merged, all open PRs bearing `rr:override-*` labels must
 have those labels removed and receive an informational cleanup comment.
@@ -1021,3 +1051,35 @@ that fails to compile as a glob.
 *Expected*: The server does not start. The startup error names the specific pattern
 that failed to compile and identifies which list (exclude vs. allow) it came from.
 The pattern is not silently treated as a non-matching literal string.
+
+### Rejected-Command Logging and Metrics
+
+**BA-76**: Every rejected PR comment command must be logged and counted exactly once, with a
+bounded reason; commands that were not attempted, or that were not evaluated, must not be
+recorded. (#224)
+
+*Recorded*: for each rejection the processor emits one `WARN` event with message
+`command rejected` and the fields `repository` (`owner/name`), `pr_number`, `actor` (the
+commenter login) and `reason`, and increments the OpenTelemetry counter
+`release_regent.command.rejected` by one with a single attribute `reason`. `reason` is one of:
+
+| `reason` | Case |
+| --- | --- |
+| `insufficient_permission` | Commenter lacks Write/Maintain/Admin access (silent, BA-27) |
+| `invalid_syntax` | A line starts with `!set-version` or `!release` but is not a valid command |
+| `wrong_pr_type` | `!set-version` on a non-release PR (BA-26) or `!release` on the release PR (BA-27a) |
+| `commands_disabled` | A command attempt while `allow_override = false` |
+| `invalid_version` | `!set-version` version not greater than current, below `0.0.1`, or below an outstanding override floor |
+
+*Not recorded* (no log event, no counter increment):
+
+- Ordinary comments with no line starting `!set-version` or `!release`.
+- Comments from bot accounts (login ending `[bot]`).
+- Comments on PRs that are not open (closed or merged), regardless of `allow_override`.
+- Accepted commands.
+- Attempts where the bot-login, PR or collaborator-permission lookup fails: the error is
+  propagated (the event is retried) and nothing is recorded for that attempt.
+
+*Metric availability*: the counter uses the global OpenTelemetry meter and is a no-op until a
+`MeterProvider` is installed by the host. The server does not install one yet; OpenTelemetry
+export wiring is tracked in #210.

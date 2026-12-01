@@ -144,9 +144,13 @@
 
 - Commands are only processed when `VersioningConfig::allow_override = true`
 - Commands on closed or merged PRs are silently ignored
-- Commands from collaborators with Triage or Read access produce a `❌` rejection comment
-  identifying the commenter and explaining the permission requirement; the command has no
-  other effect
+- Commands from collaborators with Triage or Read access are rejected silently: no PR
+  comment is posted and the command has no other effect; the attempt is logged at `WARN`
+  and counted (`insufficient_permission`)
+- `!release` posted on the release PR is rejected with a reply asking the commenter to post
+  it on the feature PR; no label changes
+- Rejected commands are logged and counted by reason (see BA-76); comments on closed or
+  merged PRs are never recorded
 
 **Priority**: Medium
 **Status**: In Progress

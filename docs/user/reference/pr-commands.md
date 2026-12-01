@@ -22,8 +22,8 @@ allow_override = false
 ## Permissions
 
 The GitHub user posting the command must have **Write** or higher access to the repository.
-If a user with less access posts a command, Release Regent replies with a comment saying that
-only collaborators with write access (or above) may use commands, and takes no other action.
+If a user with less access posts a command, Release Regent takes no action and posts **no
+reply** on the PR. The attempt is only logged and counted (see [Audit trail](#audit-trail)).
 
 ---
 
@@ -111,7 +111,12 @@ When Release Regent receives this command on a **regular (non-release) PR**:
 
 ### Scope
 
-Only works on regular (non-release) PRs. Posting this command on a release PR has no effect.
+Only works on regular (non-release) PRs. Posting this command on the release PR is rejected:
+Release Regent replies asking you to post it on the feature PR whose merge should raise the
+version floor, and no label is changed. A PR counts as the release PR when its head branch
+matches `release/v*`, it comes from the same repository, and it was authored by the Release
+Regent GitHub App. A PR with a lookalike branch name that fails these checks is treated as a
+regular PR.
 
 ### Outstanding overrides survive later merges
 
@@ -132,13 +137,15 @@ command was rejected:
 | Situation | Reason code | Reply posted on the PR? |
 | --- | --- | --- |
 | Malformed command, e.g. `!set-version not-a-version` or `!release massive` | `invalid_syntax` | No. The command is only logged and counted. |
-| Poster lacks write access | `insufficient_permission` | Yes, explaining that write access is required. |
+| Poster lacks write access | `insufficient_permission` | No. The command is only logged and counted, so users without write access cannot make Release Regent post comments. |
 | `!set-version` posted on a PR that is not the release PR | `wrong_pr_type` | Yes, asking you to re-post on the release PR. |
+| `!release` posted on the release PR | `wrong_pr_type` | Yes, asking you to post it on the feature PR. |
 | `!set-version` version is not strictly greater than the current release, is below `0.0.1`, or is below an outstanding `rr:override-*` floor (see [Rejected below an outstanding override floor](#rejected-below-an-outstanding-override-floor)) | `invalid_version` | Yes, explaining the constraint. |
 | Commands are disabled (`allow_override = false`) | `commands_disabled` | No. |
 
-Because malformed commands get no reply, a typo in a command appears to do nothing on the PR.
-Check the server logs (see below) if a command seems to have been ignored.
+Because malformed commands and commands from users without write access get no reply, they
+appear to do nothing on the PR. Check the server logs (see below) if a command seems to have
+been ignored.
 
 ---
 
@@ -167,15 +174,18 @@ which carries a single attribute, `reason`:
 | --- | --- |
 | `insufficient_permission` | The poster does not have write access or above |
 | `invalid_syntax` | The comment has a line starting with `!set-version` or `!release` that is not a valid command |
-| `wrong_pr_type` | `!set-version` was posted on a PR that is not the release PR |
+| `wrong_pr_type` | `!set-version` was posted on a PR that is not the release PR, or `!release` was posted on the release PR |
 | `commands_disabled` | A command was attempted while `allow_override = false` |
 | `invalid_version` | `!set-version` was given a version that is not greater than the current release, is below `0.0.1`, or is below an outstanding override floor |
 
 Only attempted commands are recorded, meaning comments with a line starting with `!set-version`
-or `!release`. Ordinary comments, comments from bot accounts, comments on PRs that are not open,
-and accepted commands are not logged or counted as rejections.
+or `!release`. Ordinary comments, comments from bot accounts, comments on closed or merged PRs
+(whatever the value of `allow_override`), and accepted commands are not logged or counted as
+rejections. If Release Regent cannot look up the PR, its own bot identity or the poster's
+permission, the event fails and is retried, and nothing is recorded for that attempt.
 
 > **Metric availability:** the counter is created on the global OpenTelemetry meter. It is a
 > no-op until the host process installs an OpenTelemetry `MeterProvider`, and the Release
-> Regent server does not install one yet. Until it does, the `WARN` log entries are the only
-> record of rejected commands; the metric is not exported anywhere.
+> Regent server does not install one yet (OpenTelemetry export wiring is tracked in
+> [#210](https://github.com/pvandervelde/release_regent/issues/210)). Until then, the `WARN`
+> log entries are the only record of rejected commands; the metric is not exported anywhere.

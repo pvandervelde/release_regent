@@ -4,6 +4,14 @@ Status: Accepted
 Date: 2026-03-28
 Owners: @pvandervelde
 
+**Amendment 2026-12-01 (#224):** Decisions 4 and 7 below are superseded in part. A command
+from a user without write access now gets **no** PR comment; it is logged at `WARN` and counted
+as `insufficient_permission` only. `!release` is fully implemented (see ADR-004), not a stub,
+and is rejected with a reply when posted on the release PR. Every rejected command emits one
+`command rejected` `WARN` event and increments the `release_regent.command.rejected` counter
+labelled by reason; closed/merged-PR comments are never recorded. See ADR-004's 2026-12-01
+amendment for details; the counter's export is tracked in #210.
+
 ## Context
 
 Release Regent derives the next release version from conventional commit messages.
@@ -41,16 +49,16 @@ prefixes from PR comments.  Commands are:
 4. **Restricted to write-or-higher collaborators**: the commenter's GitHub permission
    level is checked via `GET /repos/{owner}/{repo}/collaborators/{username}/permission`
    before any action is taken.  Users with `read`, `triage`, or `none` permission
-   receive a rejection comment explaining the access requirement.
+   are rejected silently (no PR comment; logged and counted only, amended 2026-12-01).
 5. **Only processed on open PRs**: comments on closed or merged PRs are silently
    ignored to prevent stale comments from triggering spurious version changes.
 6. **`!set-version`** validates the pinned version is strictly greater than the current
    released version (or ≥ `0.0.1` for first releases); validation failures post a
    rejection comment and acknowledge the event.
-7. **`!release major|minor|patch`** is a recognised but not-yet-implemented stub; it
-   posts an informational "not yet supported" comment and acknowledges the event.
-   Full implementation is deferred pending the bump-override label design (see
-   `CommentCommand::ReleaseBump` in `comment_command_processor.rs`).
+7. **`!release major|minor|patch`** was originally a recognized but not-yet-implemented
+   stub. It is now implemented as a label-based bump floor on the feature PR (see
+   ADR-004) and is rejected with a reply when posted on the release PR (amended
+   2026-12-01).
 8. **Rejection and informational comment posting is best-effort**: if `create_issue_comment`
    returns an error it is logged as a warning and the event is still acknowledged
    (not retried).
