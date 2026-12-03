@@ -26,6 +26,26 @@ ships, the label is gone (removed as part of that same release-ship cleanup). Se
 `resolve_outstanding_override_floor` in `crates/core/src/comment_command_processor.rs` for the
 implementation.
 
+**Amendment 2026-12-01:** Issue #224 added rejected-command logging and metrics and settled two
+behaviors that this ADR left open or stated differently. (a) `!release` posted on the **release
+PR** is now rejected (reason `wrong_pr_type`) with a reply asking the commenter to post it on
+the feature PR; no label changes. The release PR is defined exactly as for the `!set-version`
+guard (Q5): head ref starting with `{branch_prefix}/v`, head repository equal to the base
+repository, and PR authored by the App's bot identity. A lookalike branch that fails the fork or
+author check is a feature PR. This closes the gap where the Decision section only guarded
+`!set-version` and `!release` on the release PR had no defined behavior (it would have labelled
+the release PR, the stale-override risk Q1 rejects). (b) A command from a user **without write
+access gets no PR comment**. The earlier statement that insufficient-permission commands produce
+a `❌` rejection comment (Consequences, and step 1 and 3 validation) is superseded: replying
+would let unauthorized users make the App post comments and probe its behavior. The attempt is
+instead logged at `WARN` (`command rejected`, fields `repository`, `pr_number`, `actor`,
+`reason`) and counted by the `release_regent.command.rejected` counter labelled by `reason`
+(`insufficient_permission`, `invalid_syntax`, `wrong_pr_type`, `commands_disabled`,
+`invalid_version`). Comments on non-open PRs and bot comments are never recorded, and a failed
+bot-login, PR or permission lookup propagates as an error (the event is retried) with nothing
+recorded. The counter is a no-op until an OpenTelemetry `MeterProvider` is installed; export
+wiring is tracked in #210. See BA-27, BA-27a and BA-76.
+
 ## Context
 
 [ADR-003](ADR-003-pr-comment-commands.md) introduced PR comment commands, implementing
@@ -247,7 +267,9 @@ cycle and must not carry forward.
 Processing model:
 
 1. **When `!release major|minor|patch` is received** (`CommentCommandProcessor`):
-   - Validate: `allow_override = true`, PR is open, commenter has Write access or above.
+   - Validate: `allow_override = true`, PR is open, commenter has Write access or above
+     (otherwise silent rejection, no comment), and the PR is **not** the release PR (if it
+     is, reject with a "post this on the feature PR" reply; see the 2026-12-01 amendment).
    - Remove any existing `rr:override-*` labels from the **feature PR** (the PR the
      comment was posted on).
    - Apply the new label (e.g. `rr:override-major`) to the feature PR.
@@ -325,9 +347,11 @@ Processing model:
   N is the number of open PRs with stale override labels).
 - Four new `GitHubOperations` trait capabilities are required: `add_labels`, `remove_label`,
   `list_pr_labels`, and `label:` filter support in `search_pull_requests`.
-- Commands from users with insufficient permission produce a `❌` rejection comment
-  identifying the commenter and explaining the permission requirement. This ensures
-  contributors understand why their command was not processed rather than seeing silence.
+- Commands from users with insufficient permission are rejected silently (no PR comment);
+  they are logged at `WARN` and counted as `insufficient_permission` (amended 2026-12-01,
+  #224). This stops unauthorized users from making the App post comments.
+- `!release` posted on the release PR is rejected with a reply pointing to the feature PR
+  (`wrong_pr_type`); no label is applied to the release PR (amended 2026-12-01, #224).
 
 ## Alternatives considered
 

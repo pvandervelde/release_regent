@@ -4,9 +4,7 @@
 //! promotions for [`GitHubOperations`] and [`GitOperations`] methods.
 
 use super::*;
-use crate::builders::{
-    CommitBuilder, PullRequestBuilder, ReleaseBuilder, TagBuilder, TestDataBuilder,
-};
+use crate::builders::{PullRequestBuilder, ReleaseBuilder, TagBuilder, TestDataBuilder};
 use chrono::Utc;
 use release_regent_core::traits::{
     git_operations::{GitTagType, ListTagsOptions},

@@ -9,12 +9,12 @@
 | -------- | --------- | ------------- |
 | [cli](cli.md) | 3 | CLI binary — commands for manually triggering releases and running the event loop with mock or real processors |
 | [config-provider](config-provider.md) | 11 | Configuration loading — file-based provider, TOML format parsing and validation, schema validation, and config builder |
-| [core](core.md) | 87 | Core release automation — orchestration, changelog generation, versioning, manifest updates, comment commands, and release PR/tag creation |
+| [core](core.md) | 90 | Core release automation — orchestration, changelog generation, versioning, manifest updates, comment commands, and release PR/tag creation |
 | [github-client](github-client.md) | 7 | GitHub API client — App authentication (JWT, token exchange), webhook secret provider, and REST operations (PRs, releases, tags, files) |
 | [server](server.md) | 4 | Server binary — webhook ingress, event classification, channel-based event source, and startup wiring |
 | [testing](testing.md) | 37 | Testing utilities — mock implementations, test data builders, spec assertion helpers, and fixture factories |
 
-**Total: 149 entries across 6 domains**
+**Total: 152 entries across 6 domains**
 
 ## All Entries
 
@@ -45,6 +45,8 @@
 | `ChangelogEntry` | struct | `crates/core/src/traits/version_calculator.rs:123` | Represents a single changelog entry with type and description. | core |
 | `ChangelogGenerator` | struct | `crates/core/src/changelog.rs:42` | Generates changelogs from commit history and release metadata. | core |
 | `CollaboratorPermission` | enum | `crates/core/src/traits/github_operations.rs:859` | Enumerates permission levels for GitHub repository collaborators. | core |
+| `CommandRejectionMetrics` | struct | `crates/core/src/command_rejection.rs:46` | Records the `release_regent.command.rejected` OpenTelemetry counter, labelled by rejection reason; built from an explicit meter or the global `release_regent` meter. | core, metrics |
+| `CommandRejectionReason` | enum | `crates/core/src/command_rejection.rs:17` | Closed set of reasons a PR comment command is rejected (insufficient_permission, invalid_syntax, wrong_pr_type, commands_disabled, invalid_version); `as_str()` gives the stable log/metric label. | core, metrics |
 | `CommentCommand` | enum | `crates/core/src/comment_command_processor.rs:73` | Enumerates comment-based commands and directives. | core |
 | `CommentCommandConfig` | struct | `crates/core/src/comment_command_processor.rs:84` | Defines allowed commands, syntax patterns, and response formatting for comments. | core |
 | `CommentCommandProcessor` | struct | `crates/core/src/comment_command_processor.rs:103` | Parses and executes GitHub comment commands with access control. | core |
@@ -81,6 +83,7 @@
 | `ListIssuesOptions` | struct | `crates/core/src/traits/github_operations.rs:903` | Configures issue listing filters by state and labels. | core |
 | `ListTagsOptions` | struct | `crates/core/src/traits/git_operations.rs:218` | Configures parameters for listing repository tags. | core |
 | `LoadOptions` | struct | `crates/core/src/traits/configuration_provider.rs:47` | Specifies configuration loading behavior: caching, merging, fallback strategies. | core |
+| `looks_like_command_attempt` | fn | `crates/core/src/comment_command_processor.rs:1050` | Returns true when any line of a comment starts (trimmed, case-insensitive) with `!set-version` or `!release`; used to decide whether a rejected comment should be logged and counted. | core, comment-commands |
 | `ManifestFileConfig` | struct | `crates/core/src/manifest.rs:82` | Stores manifest file generation settings including format and output location. | core |
 | `ManifestFormat` | enum | `crates/core/src/manifest.rs:54` | Enumerates supported manifest file formats. | core |
 | `MergedPullRequestHandler` | trait | `crates/core/src/lib.rs:239` | Handles merged pull request events with thread-safe concurrent execution support. | core, trait |

@@ -83,6 +83,16 @@ struct TestState {
     bot_login_error: bool,
     /// Number of `get_app_bot_login` calls.
     bot_login_calls: u32,
+    /// When `true`, `get_collaborator_permission` fails with a non-retryable
+    /// `CoreError::GitHub` error.
+    permission_error: bool,
+    /// Number of `get_collaborator_permission` calls.
+    permission_calls: u32,
+    /// When `true`, `get_pull_request` fails with a non-retryable
+    /// `CoreError::GitHub` error (even for registered PRs).
+    get_pull_request_error: bool,
+    /// Number of `get_pull_request` calls.
+    pull_request_calls: u32,
 }
 
 #[derive(Clone, Default)]
@@ -117,6 +127,37 @@ impl TestGitHub {
         self.state.lock().await.bot_login_calls
     }
 
+    /// Make `get_collaborator_permission` fail.
+    async fn with_permission_error(self) -> Self {
+        self.state.lock().await.permission_error = true;
+        self
+    }
+
+    /// Make `get_pull_request` fail.
+    async fn with_get_pull_request_error(self) -> Self {
+        self.state.lock().await.get_pull_request_error = true;
+        self
+    }
+
+    async fn permission_calls(&self) -> u32 {
+        self.state.lock().await.permission_calls
+    }
+
+    async fn pull_request_calls(&self) -> u32 {
+        self.state.lock().await.pull_request_calls
+    }
+
+    /// Labels currently recorded for a PR/issue number (empty when none).
+    async fn labels_for(&self, pr_number: u64) -> Vec<String> {
+        self.state
+            .lock()
+            .await
+            .pr_labels
+            .get(&pr_number)
+            .map(|ls| ls.iter().map(|l| l.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
     /// Pre-load tags that `resolve_current_version` will return.
     async fn with_tags(self, tags: Vec<GitTag>) -> Self {
         self.state.lock().await.tags = tags;
@@ -132,18 +173,6 @@ impl TestGitHub {
     /// Pre-load search results for `ReleaseOrchestrator::search_for_existing_release_pr`.
     async fn with_search_results(self, prs: Vec<PullRequest>) -> Self {
         self.state.lock().await.search_results = prs;
-        self
-    }
-
-    /// Make all `search_pull_requests` calls return a network error.
-    async fn with_search_error(self) -> Self {
-        self.state.lock().await.search_returns_error = true;
-        self
-    }
-
-    /// Make the next `create_branch` call fail with `CoreError::Conflict`.
-    async fn with_next_create_branch_conflict(self) -> Self {
-        self.state.lock().await.next_create_branch_conflict = true;
         self
     }
 
@@ -352,7 +381,14 @@ impl GitHubOperations for TestGitHub {
         _repo: &str,
         pr_number: u64,
     ) -> CoreResult<PullRequest> {
-        let st = self.state.lock().await;
+        let mut st = self.state.lock().await;
+        st.pull_request_calls += 1;
+        if st.get_pull_request_error {
+            return Err(CoreError::github(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "Simulated get_pull_request failure",
+            )));
+        }
         st.prs_by_number
             .get(&pr_number)
             .cloned()
@@ -505,10 +541,15 @@ impl GitHubOperations for TestGitHub {
         _repo: &str,
         _username: &str,
     ) -> CoreResult<CollaboratorPermission> {
-        Ok(self
-            .state
-            .lock()
-            .await
+        let mut st = self.state.lock().await;
+        st.permission_calls += 1;
+        if st.permission_error {
+            return Err(CoreError::github(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "Simulated get_collaborator_permission failure",
+            )));
+        }
+        Ok(st
             .commenter_permission
             .clone()
             .unwrap_or(CollaboratorPermission::Write))
@@ -1314,7 +1355,7 @@ async fn test_process_set_version_zero_zero_zero_rejected_when_no_tags() {
 async fn test_process_release_bump_applies_label_and_posts_confirmation() {
     // !release major must apply rr:override-major to the feature PR and post
     // a confirmation comment. No release PR should be created at this point.
-    let github = TestGitHub::new();
+    let github = TestGitHub::new().with_pr(make_open_pr(42, "abc123")).await;
     let processor = CommentCommandProcessor::new(default_config(true), &github);
 
     let event = test_event(42, "!release major", "open");
@@ -1354,7 +1395,7 @@ async fn test_process_release_bump_applies_label_and_posts_confirmation() {
 
 #[tokio::test]
 async fn test_process_release_bump_minor_applies_label_and_posts_confirmation() {
-    let github = TestGitHub::new();
+    let github = TestGitHub::new().with_pr(make_open_pr(42, "abc123")).await;
     let processor = CommentCommandProcessor::new(default_config(true), &github);
 
     let event = test_event(42, "!release minor", "open");
@@ -1400,10 +1441,26 @@ async fn test_process_repeated_calls_both_succeed() {
     assert_eq!(github.created_prs().await.len(), 2);
 }
 
+/// Assert that nothing observable happened on GitHub: no comment, no PR, no
+/// branch and no label change on `pr_number`.
+async fn assert_github_untouched(github: &TestGitHub, pr_number: u64) {
+    assert!(
+        github.issue_comments().await.is_empty(),
+        "no PR comment may be posted"
+    );
+    assert!(github.created_prs().await.is_empty());
+    assert!(github.created_branches().await.is_empty());
+    assert!(
+        github.labels_for(pr_number).await.is_empty(),
+        "no labels may be added"
+    );
+}
+
 #[tokio::test]
-async fn test_process_unauthorized_commenter_gets_rejection_comment() {
-    // A read-only collaborator may not issue commands. The processor should
-    // post a rejection comment and return Ok (acknowledged, not retried).
+async fn test_process_unauthorized_commenter_is_silently_rejected() {
+    // A read-only collaborator may not issue commands. The processor returns
+    // Ok (acknowledged, not retried) and posts NO comment: the rejection is
+    // recorded only through the log and the metric.
     let github = TestGitHub::new()
         .with_commenter_permission(CollaboratorPermission::Read)
         .await;
@@ -1413,20 +1470,15 @@ async fn test_process_unauthorized_commenter_gets_rejection_comment() {
     let result = processor.process(&event).await;
 
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
-    let comments = github.issue_comments().await;
-    assert_eq!(comments.len(), 1, "expected one rejection comment");
-    assert_eq!(comments[0].0, 42);
     assert!(
-        comments[0].1.contains("write access"),
-        "rejection should mention write access, got: {}",
-        comments[0].1
+        github.issue_comments().await.is_empty(),
+        "permission rejections must not post a PR comment"
     );
-    // No release PR should have been created.
-    assert!(github.created_prs().await.is_empty());
+    assert_github_untouched(&github, 42).await;
 }
 
 #[tokio::test]
-async fn test_process_triage_collaborator_gets_rejection_comment() {
+async fn test_process_triage_collaborator_is_silently_rejected() {
     // Triage collaborators cannot push; they must also not be able to issue commands.
     let github = TestGitHub::new()
         .with_commenter_permission(CollaboratorPermission::Triage)
@@ -1437,15 +1489,13 @@ async fn test_process_triage_collaborator_gets_rejection_comment() {
     let result = processor.process(&event).await;
 
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
-    let comments = github.issue_comments().await;
-    assert_eq!(comments.len(), 1, "expected one rejection comment");
-    assert!(comments[0].1.contains("write access"));
-    assert!(github.created_prs().await.is_empty());
+    assert!(github.issue_comments().await.is_empty());
+    assert_github_untouched(&github, 42).await;
 }
 
 #[tokio::test]
-async fn test_process_no_access_user_gets_rejection_comment() {
-    // A user with no repository access must be rejected.
+async fn test_process_no_access_user_is_silently_rejected() {
+    // A user with no repository access must be rejected without any reply.
     let github = TestGitHub::new()
         .with_commenter_permission(CollaboratorPermission::None)
         .await;
@@ -1455,10 +1505,34 @@ async fn test_process_no_access_user_gets_rejection_comment() {
     let result = processor.process(&event).await;
 
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
-    let comments = github.issue_comments().await;
-    assert_eq!(comments.len(), 1, "expected one rejection comment");
-    assert!(comments[0].1.contains("write access"));
-    assert!(github.created_prs().await.is_empty());
+    assert!(github.issue_comments().await.is_empty());
+    assert_github_untouched(&github, 42).await;
+}
+
+#[tokio::test]
+async fn test_process_release_bump_from_unauthorized_users_changes_nothing() {
+    for perm in [
+        CollaboratorPermission::Read,
+        CollaboratorPermission::Triage,
+        CollaboratorPermission::None,
+    ] {
+        for body in ["!release major", "!release minor", "!release patch"] {
+            let github = TestGitHub::new()
+                .with_pr(make_open_pr(42, "abc123"))
+                .await
+                .with_commenter_permission(perm.clone())
+                .await;
+            let processor = CommentCommandProcessor::new(default_config(true), &github);
+
+            let result = processor.process(&test_event(42, body, "open")).await;
+
+            assert!(
+                result.is_ok(),
+                "{perm:?} {body}: expected Ok, got {result:?}"
+            );
+            assert_github_untouched(&github, 42).await;
+        }
+    }
 }
 
 #[tokio::test]
@@ -1487,6 +1561,8 @@ async fn test_process_release_bump_replaces_existing_override_label() {
         description: None,
     };
     let github = TestGitHub::new()
+        .with_pr(make_open_pr(55, "abc123"))
+        .await
         .with_pr_labels(55, vec![existing_label])
         .await;
     let processor = CommentCommandProcessor::new(default_config(true), &github);
@@ -1756,7 +1832,11 @@ async fn test_process_set_version_proceeds_with_empty_changelog_when_pr_body_is_
 /// the event loop can schedule a retry.
 #[tokio::test]
 async fn test_handle_release_bump_add_labels_failure_propagates_error() {
-    let github = TestGitHub::new().with_next_add_labels_error().await;
+    let github = TestGitHub::new()
+        .with_pr(make_open_pr(77, "abc123"))
+        .await
+        .with_next_add_labels_error()
+        .await;
     let processor = CommentCommandProcessor::new(default_config(true), &github);
 
     let event = test_event(77, "!release major", "open");
@@ -1786,6 +1866,8 @@ async fn test_handle_release_bump_remove_label_failure_still_adds_new_label() {
         description: None,
     };
     let github = TestGitHub::new()
+        .with_pr(make_open_pr(33, "abc123"))
+        .await
         .with_pr_labels(33, vec![existing_label])
         .await
         .with_all_remove_label_network_error()
@@ -1896,6 +1978,8 @@ async fn test_process_release_bump_same_override_reposted_shows_rererecorded_con
         description: None,
     };
     let github = TestGitHub::new()
+        .with_pr(make_open_pr(66, "abc123"))
+        .await
         .with_pr_labels(66, vec![existing_patch_label])
         .await;
     let processor = CommentCommandProcessor::new(default_config(true), &github);
@@ -3120,4 +3204,1181 @@ async fn test_process_set_version_skips_author_lookup_for_fork_release_branch() 
         0,
         "author lookup must be skipped for a PR that fails the head-repo check"
     );
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// #224: rejected commands are logged at WARN and counted by reason
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+mod rejection_observability {
+    use super::*;
+    use crate::command_rejection::tests::MetricsHarness;
+    use std::collections::BTreeMap;
+    use tracing_test::traced_test;
+
+    const PR: u64 = 4217;
+    const ACTOR: &str = "mallory";
+
+    /// Assert exactly one 'command rejected' event whose single line carries
+    /// the structured `repository`, `pr_number`, `actor` and `reason` fields.
+    macro_rules! assert_rejection_logged {
+        ($reason:expr, $pr:expr, $actor:expr) => {
+            logs_assert(|lines: &[&str]| {
+                let matching: Vec<_> = lines
+                    .iter()
+                    .filter(|l| l.contains("command rejected"))
+                    .collect();
+                if matching.len() != 1 {
+                    return Err(format!(
+                        "expected exactly one 'command rejected' event, got {}: {lines:?}",
+                        matching.len()
+                    ));
+                }
+                let line = matching[0];
+                let pr_field = format!("pr_number={}", $pr);
+                let required = [
+                    "WARN",
+                    "repository=",
+                    "acme/app",
+                    pr_field.as_str(),
+                    "actor=",
+                    $actor,
+                    "reason=",
+                    $reason,
+                ];
+                for needle in required {
+                    if !line.contains(needle) {
+                        return Err(format!("log line lacks `{needle}`: {line}"));
+                    }
+                }
+                Ok(())
+            });
+        };
+    }
+
+    macro_rules! assert_no_rejection_logged {
+        () => {
+            logs_assert(|lines: &[&str]| {
+                match lines
+                    .iter()
+                    .find(|l| l.to_lowercase().contains("command rejected"))
+                {
+                    Some(l) => Err(format!("unexpected rejection log: {l}")),
+                    None => Ok(()),
+                }
+            });
+        };
+    }
+
+    fn counts(pairs: &[(&str, u64)]) -> BTreeMap<String, u64> {
+        pairs.iter().map(|(k, v)| ((*k).to_string(), *v)).collect()
+    }
+
+    async fn run(
+        github: &TestGitHub,
+        h: &MetricsHarness,
+        allow_override: bool,
+        event: &ProcessingEvent,
+    ) -> CoreResult<()> {
+        CommentCommandProcessor::new(default_config(allow_override), github)
+            .with_metrics(h.metrics())
+            .process(event)
+            .await
+    }
+
+    fn event(body: &str) -> ProcessingEvent {
+        test_event_with_login(PR, body, "open", ACTOR)
+    }
+
+    /// Bot-authored release PR numbered `PR`, with a `v1.0.0` tag.
+    async fn release_pr_github() -> TestGitHub {
+        let mut pr = make_release_pr(PR, "basesha");
+        pr.user.login = Some("release-regent[bot]".to_string());
+        github_with_pr(TestGitHub::new(), pr).await
+    }
+
+    // ── commands_disabled ────────────────────────────────────────────────
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_command_when_overrides_disabled_logs_and_counts_commands_disabled() {
+        let github = TestGitHub::new();
+        let h = MetricsHarness::new();
+        let result = run(&github, &h, false, &event("!set-version 2.0.0")).await;
+        assert!(result.is_ok());
+        assert_eq!(h.counts(), counts(&[("commands_disabled", 1)]));
+        assert_rejection_logged!("commands_disabled", PR, ACTOR);
+    }
+
+    #[tokio::test]
+    async fn test_process_malformed_command_when_overrides_disabled_counts_commands_disabled() {
+        for body in [
+            "!set-version nope",
+            "!release massive",
+            "!release",
+            "  !RELEASE minor",
+        ] {
+            let h = MetricsHarness::new();
+            let result = run(&TestGitHub::new(), &h, false, &event(body)).await;
+            assert!(result.is_ok());
+            assert_eq!(
+                h.counts(),
+                counts(&[("commands_disabled", 1)]),
+                "body: {body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_process_command_when_overrides_disabled_makes_no_github_calls() {
+        let github = TestGitHub::new();
+        let h = MetricsHarness::new();
+        let _ = run(&github, &h, false, &event("!release minor")).await;
+        assert!(github.issue_comments().await.is_empty());
+        assert_eq!(github.bot_login_calls().await, 0);
+        assert!(github.list_pr_labels_calls().await.is_empty());
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_ordinary_comment_when_overrides_disabled_is_not_a_rejection() {
+        let h = MetricsHarness::new();
+        let result = run(&TestGitHub::new(), &h, false, &event("LGTM, thanks!")).await;
+        assert!(result.is_ok());
+        assert_eq!(h.total(), 0);
+        assert_no_rejection_logged!();
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_bot_command_when_overrides_disabled_is_not_a_rejection() {
+        let h = MetricsHarness::new();
+        let ev = test_event_with_login(PR, "!set-version 2.0.0", "open", "release-regent[bot]");
+        let result = run(&TestGitHub::new(), &h, false, &ev).await;
+        assert!(result.is_ok());
+        assert_eq!(h.total(), 0);
+        assert_no_rejection_logged!();
+    }
+
+    // ── invalid_syntax ───────────────────────────────────────────────────
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_set_version_with_garbage_version_logs_and_counts_invalid_syntax() {
+        let github = TestGitHub::new();
+        let h = MetricsHarness::new();
+        let result = run(&github, &h, true, &event("!set-version nope")).await;
+        assert!(result.is_ok());
+        assert_eq!(h.counts(), counts(&[("invalid_syntax", 1)]));
+        assert_rejection_logged!("invalid_syntax", PR, ACTOR);
+    }
+
+    #[tokio::test]
+    async fn test_process_malformed_commands_each_count_invalid_syntax_and_post_nothing() {
+        for body in [
+            "!release massive",
+            "!release",
+            "!set-version",
+            "Hi\n!release huge",
+        ] {
+            let github = TestGitHub::new();
+            let h = MetricsHarness::new();
+            let result = run(&github, &h, true, &event(body)).await;
+            assert!(result.is_ok());
+            assert_eq!(h.counts(), counts(&[("invalid_syntax", 1)]), "body: {body}");
+            assert!(github.issue_comments().await.is_empty(), "body: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_process_malformed_command_from_read_only_user_is_invalid_syntax_not_permission() {
+        let github = TestGitHub::new()
+            .with_commenter_permission(CollaboratorPermission::Read)
+            .await;
+        let h = MetricsHarness::new();
+        let _ = run(&github, &h, true, &event("!release massive")).await;
+        assert_eq!(h.counts(), counts(&[("invalid_syntax", 1)]));
+        assert!(github.issue_comments().await.is_empty());
+    }
+
+    // ── insufficient_permission ──────────────────────────────────────────
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_command_from_read_user_logs_counts_and_posts_no_comment() {
+        let github = TestGitHub::new()
+            .with_commenter_permission(CollaboratorPermission::Read)
+            .await;
+        let h = MetricsHarness::new();
+        let result = run(&github, &h, true, &event("!set-version 2.0.0")).await;
+        assert!(result.is_ok());
+        assert_eq!(h.counts(), counts(&[("insufficient_permission", 1)]));
+        assert_rejection_logged!("insufficient_permission", PR, ACTOR);
+        assert!(
+            github.issue_comments().await.is_empty(),
+            "permission rejection must be silent on the PR"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_process_command_from_triage_and_none_users_count_insufficient_permission_silently(
+    ) {
+        for perm in [CollaboratorPermission::Triage, CollaboratorPermission::None] {
+            let github = TestGitHub::new().with_commenter_permission(perm).await;
+            let h = MetricsHarness::new();
+            let _ = run(&github, &h, true, &event("!release major")).await;
+            assert_eq!(h.counts(), counts(&[("insufficient_permission", 1)]));
+            assert!(github.issue_comments().await.is_empty());
+        }
+    }
+
+    // ── wrong_pr_type ────────────────────────────────────────────────────
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_set_version_on_feature_pr_logs_counts_and_still_posts_comment() {
+        let github = github_with_pr(TestGitHub::new(), make_open_pr(PR, "basesha")).await;
+        let h = MetricsHarness::new();
+        let result = run(&github, &h, true, &event("!set-version 2.0.0")).await;
+        assert!(result.is_ok());
+        assert_eq!(h.counts(), counts(&[("wrong_pr_type", 1)]));
+        assert_rejection_logged!("wrong_pr_type", PR, ACTOR);
+        assert_eq!(github.issue_comments().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_process_set_version_on_fork_release_branch_counts_wrong_pr_type() {
+        let mut pr = make_release_pr(PR, "basesha");
+        pr.head.repo = stub_repo("attacker", "app");
+        let github = github_with_pr(TestGitHub::new(), pr).await;
+        let h = MetricsHarness::new();
+        let _ = run(&github, &h, true, &event("!set-version 2.0.0")).await;
+        assert_eq!(h.counts(), counts(&[("wrong_pr_type", 1)]));
+        assert_eq!(github.issue_comments().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_process_set_version_on_human_authored_release_branch_counts_wrong_pr_type() {
+        let mut pr = make_release_pr(PR, "basesha");
+        pr.user.login = Some("octocat".to_string());
+        let github = github_with_pr(TestGitHub::new(), pr).await;
+        let h = MetricsHarness::new();
+        let _ = run(&github, &h, true, &event("!set-version 2.0.0")).await;
+        assert_eq!(h.counts(), counts(&[("wrong_pr_type", 1)]));
+        assert_eq!(github.issue_comments().await.len(), 1);
+    }
+
+    // ── wrong_pr_type: !release on a release PR ───────────────────────────
+
+    const ALL_BUMPS: [&str; 3] = ["major", "minor", "patch"];
+
+    /// Bot-authored same-repo release PR numbered `PR` carrying an existing
+    /// `rr:override-minor` label (so label mutations are observable).
+    async fn release_pr_github_with_label() -> TestGitHub {
+        release_pr_github()
+            .await
+            .with_pr_labels(PR, vec![override_label("minor")])
+            .await
+    }
+
+    fn assert_release_pointer_comment(comments: &[(u64, String)]) {
+        assert_eq!(
+            comments.len(),
+            1,
+            "expected exactly one reply: {comments:?}"
+        );
+        assert_eq!(comments[0].0, PR);
+        let body = &comments[0].1;
+        assert!(body.contains("!release"), "must mention !release: {body}");
+        assert!(
+            body.contains("feature PR"),
+            "must tell the user to use the feature PR: {body}"
+        );
+        assert!(
+            !body.contains("override recorded"),
+            "must not claim the override was recorded: {body}"
+        );
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_release_bump_on_release_pr_logs_and_counts_wrong_pr_type() {
+        let github = release_pr_github().await;
+        let h = MetricsHarness::new();
+        let result = run(&github, &h, true, &event("!release major")).await;
+        assert!(result.is_ok(), "expected Ok, got: {result:?}");
+        assert_eq!(h.counts(), counts(&[("wrong_pr_type", 1)]));
+        assert_rejection_logged!("wrong_pr_type", PR, ACTOR);
+    }
+
+    #[tokio::test]
+    async fn test_process_release_bump_on_release_pr_counts_wrong_pr_type_for_every_bump_kind() {
+        for kind in ALL_BUMPS {
+            let github = release_pr_github().await;
+            let h = MetricsHarness::new();
+            let result = run(&github, &h, true, &event(&format!("!release {kind}"))).await;
+            assert!(result.is_ok(), "{kind}: expected Ok, got: {result:?}");
+            assert_eq!(h.counts(), counts(&[("wrong_pr_type", 1)]), "kind: {kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_process_release_bump_on_release_pr_adds_no_label_for_any_bump_kind() {
+        for kind in ALL_BUMPS {
+            let github = release_pr_github().await;
+            let h = MetricsHarness::new();
+            let _ = run(&github, &h, true, &event(&format!("!release {kind}"))).await;
+            assert!(
+                github.labels_for(PR).await.is_empty(),
+                "kind {kind}: no override label may be applied to a release PR"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_process_release_bump_on_release_pr_leaves_existing_labels_untouched() {
+        let github = release_pr_github_with_label().await;
+        let h = MetricsHarness::new();
+        let _ = run(&github, &h, true, &event("!release major")).await;
+        assert_eq!(
+            github.labels_for(PR).await,
+            vec!["rr:override-minor".to_string()],
+            "existing labels must be neither removed nor replaced"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_process_release_bump_on_release_pr_posts_pointer_to_feature_pr() {
+        for kind in ALL_BUMPS {
+            let github = release_pr_github().await;
+            let h = MetricsHarness::new();
+            let _ = run(&github, &h, true, &event(&format!("!release {kind}"))).await;
+            assert_release_pointer_comment(&github.issue_comments().await);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_process_release_bump_on_release_pr_triggers_no_orchestration() {
+        let github = release_pr_github().await;
+        let h = MetricsHarness::new();
+        let _ = run(&github, &h, true, &event("!release patch")).await;
+        assert!(github.created_prs().await.is_empty());
+        assert!(github.created_branches().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_process_release_bump_on_custom_prefix_release_pr_counts_wrong_pr_type() {
+        let mut pr = make_release_pr(PR, "basesha");
+        pr.head.ref_name = "rel/v1.0.0".to_string();
+        let github = github_with_pr(TestGitHub::new(), pr).await;
+        let mut config = default_config(true);
+        config.orchestrator_config.branch_prefix = "rel".to_string();
+        let h = MetricsHarness::new();
+        let result = CommentCommandProcessor::new(config, &github)
+            .with_metrics(h.metrics())
+            .process(&event("!release minor"))
+            .await;
+        assert!(result.is_ok());
+        assert_eq!(h.counts(), counts(&[("wrong_pr_type", 1)]));
+        assert!(github.labels_for(PR).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_process_release_bump_on_default_prefix_branch_with_custom_prefix_is_accepted() {
+        // With branch_prefix = "rel", `release/v1.0.0` is just a feature branch.
+        let github = github_with_pr(TestGitHub::new(), make_release_pr(PR, "basesha")).await;
+        let mut config = default_config(true);
+        config.orchestrator_config.branch_prefix = "rel".to_string();
+        let h = MetricsHarness::new();
+        let result = CommentCommandProcessor::new(config, &github)
+            .with_metrics(h.metrics())
+            .process(&event("!release minor"))
+            .await;
+        assert!(result.is_ok());
+        assert_eq!(h.total(), 0);
+        assert_eq!(
+            github.labels_for(PR).await,
+            vec!["rr:override-minor".to_string()]
+        );
+    }
+
+    // ── !release lookalikes are feature PRs and stay accepted ────────────
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_release_bump_on_fork_release_branch_is_accepted() {
+        for kind in ALL_BUMPS {
+            let mut pr = make_release_pr(PR, "basesha");
+            pr.head.repo = stub_repo("attacker", "app");
+            let github = github_with_pr(TestGitHub::new(), pr).await;
+            let h = MetricsHarness::new();
+            let result = run(&github, &h, true, &event(&format!("!release {kind}"))).await;
+            assert!(result.is_ok(), "{kind}: expected Ok, got: {result:?}");
+            assert_eq!(h.total(), 0, "kind: {kind}");
+            assert_eq!(
+                github.labels_for(PR).await,
+                vec![format!("rr:override-{kind}")],
+                "kind: {kind}"
+            );
+            let comments = github.issue_comments().await;
+            assert_eq!(comments.len(), 1, "kind: {kind}");
+            assert!(comments[0].1.contains("override recorded"), "kind: {kind}");
+        }
+        assert_no_rejection_logged!();
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_release_bump_on_human_authored_release_branch_is_accepted() {
+        for kind in ALL_BUMPS {
+            let mut pr = make_release_pr(PR, "basesha");
+            pr.user.login = Some("octocat".to_string());
+            let github = github_with_pr(TestGitHub::new(), pr).await;
+            let h = MetricsHarness::new();
+            let result = run(&github, &h, true, &event(&format!("!release {kind}"))).await;
+            assert!(result.is_ok(), "{kind}: expected Ok, got: {result:?}");
+            assert_eq!(h.total(), 0, "kind: {kind}");
+            assert_eq!(
+                github.labels_for(PR).await,
+                vec![format!("rr:override-{kind}")],
+                "kind: {kind}"
+            );
+            let comments = github.issue_comments().await;
+            assert_eq!(comments.len(), 1, "kind: {kind}");
+            assert!(comments[0].1.contains("override recorded"), "kind: {kind}");
+        }
+        assert_no_rejection_logged!();
+    }
+
+    #[tokio::test]
+    async fn test_process_release_bump_on_unknown_author_release_branch_is_accepted() {
+        let mut pr = make_release_pr(PR, "basesha");
+        pr.user.login = None;
+        let github = github_with_pr(TestGitHub::new(), pr).await;
+        let h = MetricsHarness::new();
+        let result = run(&github, &h, true, &event("!release minor")).await;
+        assert!(result.is_ok());
+        assert_eq!(h.total(), 0);
+        assert_eq!(
+            github.labels_for(PR).await,
+            vec!["rr:override-minor".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_process_release_bump_on_release_branch_without_v_is_accepted() {
+        let mut pr = make_release_pr(PR, "basesha");
+        pr.head.ref_name = "release/some-branch".to_string();
+        let github = github_with_pr(TestGitHub::new(), pr).await;
+        let h = MetricsHarness::new();
+        let result = run(&github, &h, true, &event("!release patch")).await;
+        assert!(result.is_ok());
+        assert_eq!(h.total(), 0);
+        assert_eq!(
+            github.labels_for(PR).await,
+            vec!["rr:override-patch".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_process_release_bump_on_fork_lookalike_skips_bot_login_lookup() {
+        // The cheaper head-repo check classifies the PR first, so a failing
+        // bot-login lookup must not surface.
+        let mut pr = make_release_pr(PR, "basesha");
+        pr.head.repo = stub_repo("attacker", "app");
+        let github = github_with_pr(TestGitHub::new().with_bot_login_error().await, pr).await;
+        let h = MetricsHarness::new();
+        let result = run(&github, &h, true, &event("!release minor")).await;
+        assert!(result.is_ok(), "expected Ok, got: {result:?}");
+        assert_eq!(github.bot_login_calls().await, 0);
+        assert_eq!(h.total(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_process_release_bump_on_plain_feature_pr_skips_bot_login_lookup() {
+        let github = github_with_pr(
+            TestGitHub::new().with_bot_login_error().await,
+            make_open_pr(PR, "basesha"),
+        )
+        .await;
+        let h = MetricsHarness::new();
+        let result = run(&github, &h, true, &event("!release major")).await;
+        assert!(result.is_ok(), "expected Ok, got: {result:?}");
+        assert_eq!(github.bot_login_calls().await, 0);
+        assert_eq!(h.total(), 0);
+        assert_eq!(
+            github.labels_for(PR).await,
+            vec!["rr:override-major".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_release_bump_on_feature_pr_still_applies_label_and_confirms() {
+        for kind in ALL_BUMPS {
+            let github = github_with_pr(TestGitHub::new(), make_open_pr(PR, "basesha")).await;
+            let h = MetricsHarness::new();
+            let result = run(&github, &h, true, &event(&format!("!release {kind}"))).await;
+            assert!(result.is_ok(), "{kind}: expected Ok, got: {result:?}");
+            assert_eq!(h.total(), 0, "kind: {kind}");
+            assert_eq!(
+                github.labels_for(PR).await,
+                vec![format!("rr:override-{kind}")],
+                "kind: {kind}"
+            );
+            let comments = github.issue_comments().await;
+            assert_eq!(comments.len(), 1, "kind: {kind}");
+            assert_eq!(comments[0].0, PR);
+            assert!(comments[0].1.contains("override recorded"), "kind: {kind}");
+        }
+        assert_no_rejection_logged!();
+    }
+
+    #[tokio::test]
+    async fn test_process_release_bump_on_feature_pr_replaces_each_previous_override() {
+        let github = github_with_pr(TestGitHub::new(), make_open_pr(PR, "basesha"))
+            .await
+            .with_pr_labels(PR, vec![override_label("major")])
+            .await;
+        let h = MetricsHarness::new();
+        let _ = run(&github, &h, true, &event("!release patch")).await;
+        assert_eq!(
+            github.labels_for(PR).await,
+            vec!["rr:override-patch".to_string()]
+        );
+        let comments = github.issue_comments().await;
+        assert_eq!(comments.len(), 1);
+        assert!(comments[0].1.contains("replacing"));
+        assert_eq!(h.total(), 0);
+    }
+
+    // ── fail closed: lookup failures propagate, nothing is recorded ──────
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_release_bump_when_get_pull_request_fails_propagates_without_side_effects()
+    {
+        for kind in ALL_BUMPS {
+            let github = TestGitHub::new().with_get_pull_request_error().await;
+            let h = MetricsHarness::new();
+            let result = run(&github, &h, true, &event(&format!("!release {kind}"))).await;
+            assert!(result.is_err(), "{kind}: expected Err, got: {result:?}");
+            assert!(github.labels_for(PR).await.is_empty(), "kind: {kind}");
+            assert!(github.issue_comments().await.is_empty(), "kind: {kind}");
+            assert_eq!(h.total(), 0, "kind: {kind}");
+        }
+        assert_no_rejection_logged!();
+    }
+
+    #[tokio::test]
+    async fn test_process_release_bump_when_pull_request_does_not_exist_propagates_error() {
+        let github = TestGitHub::new();
+        let h = MetricsHarness::new();
+        let result = run(&github, &h, true, &event("!release minor")).await;
+        assert!(result.is_err(), "expected Err, got: {result:?}");
+        assert!(github.labels_for(PR).await.is_empty());
+        assert_eq!(h.total(), 0);
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_release_bump_when_bot_login_fails_on_release_branch_propagates_error() {
+        for kind in ALL_BUMPS {
+            let github = release_pr_github_with_label()
+                .await
+                .with_bot_login_error()
+                .await;
+            let h = MetricsHarness::new();
+            let result = run(&github, &h, true, &event(&format!("!release {kind}"))).await;
+            assert!(result.is_err(), "{kind}: expected Err, got: {result:?}");
+            assert!(github.bot_login_calls().await >= 1, "kind: {kind}");
+            assert_eq!(
+                github.labels_for(PR).await,
+                vec!["rr:override-minor".to_string()],
+                "kind {kind}: labels must not change"
+            );
+            assert!(github.issue_comments().await.is_empty(), "kind: {kind}");
+            assert_eq!(h.total(), 0, "kind: {kind}");
+        }
+        assert_no_rejection_logged!();
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_set_version_when_bot_login_fails_propagates_without_recording_rejection()
+    {
+        let github = release_pr_github().await.with_bot_login_error().await;
+        let h = MetricsHarness::new();
+        let result = run(&github, &h, true, &event("!set-version 2.0.0")).await;
+        assert!(result.is_err(), "expected Err, got: {result:?}");
+        assert!(github.bot_login_calls().await >= 1);
+        assert_eq!(h.total(), 0, "a failed lookup is not a rejection");
+        assert_no_rejection_logged!();
+        assert!(
+            github.issue_comments().await.is_empty(),
+            "no comment may be posted when the author cannot be verified"
+        );
+        assert!(github.created_prs().await.is_empty());
+        assert!(github.created_branches().await.is_empty());
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_command_when_permission_lookup_fails_propagates_without_recording() {
+        for body in ["!set-version 2.0.0", "!release major", "!release patch"] {
+            let github = release_pr_github().await.with_permission_error().await;
+            let h = MetricsHarness::new();
+            let result = run(&github, &h, true, &event(body)).await;
+            assert!(result.is_err(), "{body}: expected Err, got: {result:?}");
+            assert!(github.permission_calls().await >= 1, "body: {body}");
+            assert_eq!(h.total(), 0, "body: {body}");
+            assert!(github.issue_comments().await.is_empty(), "body: {body}");
+            assert!(github.labels_for(PR).await.is_empty(), "body: {body}");
+            assert!(github.created_prs().await.is_empty(), "body: {body}");
+        }
+        assert_no_rejection_logged!();
+    }
+
+    // ── permission rejections are silent on the PR ───────────────────────
+
+    #[tokio::test]
+    async fn test_process_release_bump_from_unauthorized_user_counts_permission_and_changes_nothing(
+    ) {
+        for perm in [
+            CollaboratorPermission::Read,
+            CollaboratorPermission::Triage,
+            CollaboratorPermission::None,
+        ] {
+            let github = github_with_pr(TestGitHub::new(), make_open_pr(PR, "basesha"))
+                .await
+                .with_commenter_permission(perm.clone())
+                .await;
+            let h = MetricsHarness::new();
+            let result = run(&github, &h, true, &event("!release major")).await;
+            assert!(result.is_ok(), "{perm:?}: expected Ok, got: {result:?}");
+            assert_eq!(
+                h.counts(),
+                counts(&[("insufficient_permission", 1)]),
+                "perm: {perm:?}"
+            );
+            assert!(github.issue_comments().await.is_empty(), "perm: {perm:?}");
+            assert!(github.labels_for(PR).await.is_empty(), "perm: {perm:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_process_set_version_from_unauthorized_user_on_feature_pr_posts_nothing() {
+        // Permission is checked before the PR type: an unauthorised user gets
+        // no reply even when the PR would also be the wrong type.
+        let github = github_with_pr(TestGitHub::new(), make_open_pr(PR, "basesha"))
+            .await
+            .with_commenter_permission(CollaboratorPermission::Read)
+            .await;
+        let h = MetricsHarness::new();
+        let result = run(&github, &h, true, &event("!set-version 2.0.0")).await;
+        assert!(result.is_ok());
+        assert_eq!(h.counts(), counts(&[("insufficient_permission", 1)]));
+        assert!(github.issue_comments().await.is_empty());
+        assert_eq!(github.pull_request_calls().await, 0);
+    }
+
+    // ── closed / merged PRs are never recorded ───────────────────────────
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_command_attempt_on_non_open_pr_is_never_recorded_or_looked_up() {
+        for state in ["closed", "merged"] {
+            for allow_override in [true, false] {
+                for body in [
+                    "!set-version 2.0.0",
+                    "!set-version nope",
+                    "!release massive",
+                    "!release",
+                    "!release major",
+                ] {
+                    let github =
+                        github_with_pr(TestGitHub::new(), make_release_pr(PR, "basesha")).await;
+                    let h = MetricsHarness::new();
+                    let ev = test_event_with_login(PR, body, state, ACTOR);
+                    let result = run(&github, &h, allow_override, &ev).await;
+                    let ctx = format!("state={state} allow_override={allow_override} body={body}");
+                    assert!(result.is_ok(), "{ctx}: expected Ok, got: {result:?}");
+                    assert_eq!(h.total(), 0, "{ctx}");
+                    assert!(github.issue_comments().await.is_empty(), "{ctx}");
+                    assert!(github.created_prs().await.is_empty(), "{ctx}");
+                    assert!(github.labels_for(PR).await.is_empty(), "{ctx}");
+                    assert_eq!(github.bot_login_calls().await, 0, "{ctx}");
+                    assert_eq!(github.pull_request_calls().await, 0, "{ctx}");
+                    assert_eq!(github.permission_calls().await, 0, "{ctx}");
+                    assert!(github.list_pr_labels_calls().await.is_empty(), "{ctx}");
+                }
+            }
+        }
+        assert_no_rejection_logged!();
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_set_version_on_closed_pr_with_overrides_disabled_is_not_a_rejection() {
+        let github = TestGitHub::new();
+        let h = MetricsHarness::new();
+        let ev = test_event_with_login(PR, "!set-version 2.0.0", "closed", ACTOR);
+        let result = run(&github, &h, false, &ev).await;
+        assert!(result.is_ok());
+        assert_eq!(h.total(), 0);
+        assert_no_rejection_logged!();
+    }
+
+    #[tokio::test]
+    async fn test_process_set_version_on_open_pr_with_overrides_disabled_is_still_recorded() {
+        // Control for the closed-PR tests: the same comment on an OPEN PR is
+        // recorded, so the closed-PR tests cannot pass via a blanket no-op.
+        let github = TestGitHub::new();
+        let h = MetricsHarness::new();
+        let result = run(&github, &h, false, &event("!set-version 2.0.0")).await;
+        assert!(result.is_ok());
+        assert_eq!(h.counts(), counts(&[("commands_disabled", 1)]));
+    }
+
+    // ── invalid_version ──────────────────────────────────────────────────
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_set_version_not_greater_than_current_logs_counts_and_posts_comment() {
+        let github = release_pr_github().await;
+        let h = MetricsHarness::new();
+        let result = run(&github, &h, true, &event("!set-version 1.0.0")).await;
+        assert!(result.is_ok());
+        assert_eq!(h.counts(), counts(&[("invalid_version", 1)]));
+        assert_rejection_logged!("invalid_version", PR, ACTOR);
+        assert_eq!(github.issue_comments().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_process_set_version_below_minimum_counts_invalid_version() {
+        let mut pr = make_release_pr(PR, "basesha");
+        pr.user.login = Some("release-regent[bot]".to_string());
+        let github = TestGitHub::new().with_pr(pr).await;
+        let h = MetricsHarness::new();
+        let _ = run(&github, &h, true, &event("!set-version 0.0.0")).await;
+        assert_eq!(h.counts(), counts(&[("invalid_version", 1)]));
+        assert_eq!(github.issue_comments().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_process_set_version_below_override_floor_counts_invalid_version() {
+        let sha = "6".repeat(40);
+        let overriding_pr = make_merged_feature_pr(55);
+        let github = release_pr_github()
+            .await
+            .with_commits_between(vec![make_git_commit(&sha)])
+            .await
+            .with_commit_prs(sha, vec![overriding_pr.clone()])
+            .await
+            .with_pr_labels(overriding_pr.number, vec![override_label("major")])
+            .await;
+        let h = MetricsHarness::new();
+        let _ = run(&github, &h, true, &event("!set-version 1.3.0")).await;
+        assert_eq!(h.counts(), counts(&[("invalid_version", 1)]));
+        assert_eq!(github.issue_comments().await.len(), 1);
+    }
+
+    // ── accumulation ─────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn test_process_two_rejections_increment_counter_to_two() {
+        let h = MetricsHarness::new();
+        let github = TestGitHub::new();
+        let _ = run(&github, &h, true, &event("!set-version nope")).await;
+        let _ = run(&github, &h, true, &event("!release massive")).await;
+        assert_eq!(h.counts(), counts(&[("invalid_syntax", 2)]));
+    }
+
+    #[tokio::test]
+    async fn test_process_rejections_with_different_reasons_are_counted_separately() {
+        let h = MetricsHarness::new();
+        let github = TestGitHub::new();
+        let _ = run(&github, &h, true, &event("!set-version nope")).await;
+        let _ = run(&github, &h, false, &event("!release minor")).await;
+        assert_eq!(
+            h.counts(),
+            counts(&[("invalid_syntax", 1), ("commands_disabled", 1)])
+        );
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_single_rejection_emits_exactly_one_log_event() {
+        let h = MetricsHarness::new();
+        let _ = run(&TestGitHub::new(), &h, true, &event("!release massive")).await;
+        assert_rejection_logged!("invalid_syntax", PR, ACTOR);
+    }
+
+    // ── negatives: no log, no metric ─────────────────────────────────────
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_ordinary_comment_is_not_a_rejection() {
+        let github = TestGitHub::new();
+        let h = MetricsHarness::new();
+        let result = run(
+            &github,
+            &h,
+            true,
+            &event("Looks good to me, please release soon"),
+        )
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(h.total(), 0);
+        assert_no_rejection_logged!();
+        assert!(github.issue_comments().await.is_empty());
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_bot_commenter_with_malformed_command_is_not_a_rejection() {
+        let h = MetricsHarness::new();
+        let ev = test_event_with_login(PR, "!release massive", "open", "release-regent[bot]");
+        let result = run(&TestGitHub::new(), &h, true, &ev).await;
+        assert!(result.is_ok());
+        assert_eq!(h.total(), 0);
+        assert_no_rejection_logged!();
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_command_on_closed_pr_is_not_a_rejection() {
+        let h = MetricsHarness::new();
+        let ev = test_event_with_login(PR, "!release massive", "closed", ACTOR);
+        let result = run(&TestGitHub::new(), &h, true, &ev).await;
+        assert!(result.is_ok());
+        assert_eq!(h.total(), 0);
+        assert_no_rejection_logged!();
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_accepted_set_version_records_zero_rejections() {
+        let github = release_pr_github().await;
+        let h = MetricsHarness::new();
+        let result = run(&github, &h, true, &event("!set-version 2.0.0")).await;
+        assert!(result.is_ok());
+        assert!(
+            !github.created_prs().await.is_empty(),
+            "command must be accepted"
+        );
+        assert_eq!(h.total(), 0);
+        assert_no_rejection_logged!();
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_accepted_release_bump_records_zero_rejections() {
+        let github = github_with_pr(TestGitHub::new(), make_open_pr(PR, "basesha")).await;
+        let h = MetricsHarness::new();
+        let result = run(&github, &h, true, &event("!release minor")).await;
+        assert!(result.is_ok());
+        assert_eq!(h.total(), 0);
+        assert_no_rejection_logged!();
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn test_process_rejection_log_does_not_leak_comment_body() {
+        const SECRET: &str = "s3cr3t-token-ghp_LEAKCANARY";
+        for body in [
+            format!("!set-version {SECRET}"),
+            format!("!release {SECRET}"),
+            format!("hello\n!release {SECRET}\nmore {SECRET}"),
+        ] {
+            let github = TestGitHub::new();
+            let h = MetricsHarness::new();
+            let result = run(&github, &h, true, &event(&body)).await;
+            assert!(result.is_ok());
+            assert_eq!(h.total(), 1, "body must be rejected: {body}");
+        }
+        logs_assert(|lines: &[&str]| {
+            if !lines.iter().any(|l| l.contains("command rejected")) {
+                return Err("no rejection logged".to_string());
+            }
+            match lines
+                .iter()
+                .find(|l| l.contains("command rejected") && l.to_lowercase().contains("leakcanary"))
+            {
+                Some(l) => Err(format!("rejection log leaks comment body: {l}")),
+                None => Ok(()),
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn test_process_with_default_metrics_still_acknowledges_rejection() {
+        let github = TestGitHub::new();
+        let processor = CommentCommandProcessor::new(default_config(true), &github);
+        let result = processor.process(&event("!set-version nope")).await;
+        assert!(result.is_ok());
+        assert!(github.issue_comments().await.is_empty());
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// looks_like_command_attempt (#224)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn test_looks_like_command_attempt_valid_set_version_returns_true() {
+    assert!(looks_like_command_attempt("!set-version 2.0.0"));
+}
+
+#[test]
+fn test_looks_like_command_attempt_malformed_set_version_returns_true() {
+    assert!(looks_like_command_attempt("!set-version nope"));
+}
+
+#[test]
+fn test_looks_like_command_attempt_valid_release_bump_returns_true() {
+    assert!(looks_like_command_attempt("!release minor"));
+}
+
+#[test]
+fn test_looks_like_command_attempt_malformed_release_returns_true() {
+    assert!(looks_like_command_attempt("!release massive"));
+}
+
+#[test]
+fn test_looks_like_command_attempt_bare_release_returns_true() {
+    assert!(looks_like_command_attempt("!release"));
+}
+
+#[test]
+fn test_looks_like_command_attempt_bare_set_version_returns_true() {
+    assert!(looks_like_command_attempt("!set-version"));
+}
+
+#[test]
+fn test_looks_like_command_attempt_uppercase_returns_true() {
+    assert!(looks_like_command_attempt("!SET-VERSION 1.0.0"));
+    assert!(looks_like_command_attempt("!Release Major"));
+}
+
+#[test]
+fn test_looks_like_command_attempt_leading_whitespace_returns_true() {
+    assert!(looks_like_command_attempt("   \t!release patch"));
+}
+
+#[test]
+fn test_looks_like_command_attempt_command_on_later_line_returns_true() {
+    assert!(looks_like_command_attempt(
+        "Thanks!\n\nplease:\n!release patch\nbye"
+    ));
+}
+
+#[test]
+fn test_looks_like_command_attempt_crlf_line_endings_returns_true() {
+    assert!(looks_like_command_attempt(
+        "hello\r\n!set-version 1.2.3\r\n"
+    ));
+}
+
+#[test]
+fn test_looks_like_command_attempt_ordinary_text_returns_false() {
+    assert!(!looks_like_command_attempt("Looks good to me"));
+}
+
+#[test]
+fn test_looks_like_command_attempt_empty_body_returns_false() {
+    assert!(!looks_like_command_attempt(""));
+}
+
+#[test]
+fn test_looks_like_command_attempt_whitespace_only_returns_false() {
+    assert!(!looks_like_command_attempt("  \n\t\n"));
+}
+
+#[test]
+fn test_looks_like_command_attempt_command_word_without_bang_returns_false() {
+    assert!(!looks_like_command_attempt("release major"));
+    assert!(!looks_like_command_attempt("set-version 1.0.0"));
+}
+
+#[test]
+fn test_looks_like_command_attempt_command_mid_line_returns_false() {
+    assert!(!looks_like_command_attempt("please run !release major now"));
+}
+
+#[test]
+fn test_looks_like_command_attempt_unrelated_bang_command_returns_false() {
+    assert!(!looks_like_command_attempt("!rebase"));
+    assert!(!looks_like_command_attempt("!setversion 1.0.0"));
+}
+
+#[test]
+fn test_command_word_requires_boundary() {
+    for body in [
+        "!releases",
+        "!release-notes",
+        "!release_candidate",
+        "!releasemajor",
+        "!set-versions 1.0.0",
+        "!set-version1.0.0",
+        "> !release major",
+    ] {
+        assert!(!looks_like_command_attempt(body), "{body}");
+        assert_eq!(
+            parse_comment_command(body),
+            CommentCommand::Unknown,
+            "{body}"
+        );
+    }
+    assert!(looks_like_command_attempt("!release	major"));
+}
+
+mod command_attempt_properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Text without '!' can never be a command attempt.
+        #[test]
+        fn prop_looks_like_command_attempt_text_without_bang_is_false(
+            body in "[^!]{0,200}"
+        ) {
+            prop_assert!(!looks_like_command_attempt(&body));
+        }
+
+        /// Anything the parser recognises as a command must count as an attempt.
+        #[test]
+        fn prop_looks_like_command_attempt_covers_every_parsed_command(
+            prefix in "([a-z ]{0,20}\n){0,3}",
+            cmd in prop_oneof![
+                Just("!set-version 1.2.3".to_string()),
+                Just("!release major".to_string()),
+                Just("!RELEASE Minor".to_string()),
+                Just("!set-version v0.0.1".to_string()),
+            ],
+        ) {
+            let body = format!("{prefix}{cmd}");
+            prop_assert!(parse_comment_command(&body) != CommentCommand::Unknown);
+            prop_assert!(looks_like_command_attempt(&body));
+        }
+
+        /// A command line after arbitrary non-command lines is always found.
+        #[test]
+        fn prop_looks_like_command_attempt_finds_command_line_anywhere(
+            before in "([a-z ,.]{0,30}\n){0,4}",
+            after in "(\n[a-z ,.]{0,30}){0,4}",
+            ws in "[ \t]{0,5}",
+            suffix in "( [a-z0-9 .-]{0,10})?",
+        ) {
+            let body = format!("{before}{ws}!release{suffix}{after}");
+            prop_assert!(looks_like_command_attempt(&body));
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Unicode robustness of the comment parsers (#224 audit)
+//
+// `parse_comment_command` matches on the lowercased line but slices the
+// original, so characters whose lowercase form differs in byte length must
+// never cause a slicing panic.
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn test_parsers_do_not_panic_on_length_changing_lowercase_prefixes() {
+    // 'İ' (U+0130) lowercases to "i\u{307}" (3 bytes vs 2); 'K' (Kelvin sign)
+    // lowercases to ASCII 'k' (1 byte vs 3); 'ẞ' lowercases to 'ß'.
+    let cases = [
+        "İ!set-version 1.0.0",
+        "!set-versİon 1.0.0",
+        "!set-versİon",
+        "!relEase İ",
+        "!releaſe major",
+        "!SET-VERSION K1.0.0",
+        "!set-version \u{212A}",
+        "!releaseİ",
+        "!ẞet-version 1.0.0",
+        "\u{FEFF}!release major",
+        "!set-version\u{0130}\u{0130}\u{0130}",
+        "!release\u{0130}\u{0130}",
+    ];
+    for body in cases {
+        let attempt = looks_like_command_attempt(body);
+        let cmd = parse_comment_command(body);
+        if cmd != CommentCommand::Unknown {
+            assert!(attempt, "parsed command not flagged as attempt: {body:?}");
+        }
+    }
+}
+
+#[test]
+fn test_parsers_recognise_command_when_suffix_contains_length_changing_chars() {
+    // Prefix is plain ASCII, so slicing is safe and the command must parse.
+    assert_eq!(
+        parse_comment_command("!release MİNOR"),
+        CommentCommand::Unknown
+    );
+    assert!(looks_like_command_attempt("!release MİNOR"));
+}
+
+mod unicode_proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn tricky_char() -> impl Strategy<Value = char> {
+        prop_oneof![
+            Just('\u{130}'),
+            Just('\u{212A}'),
+            Just('\u{17F}'),
+            Just('\u{1E9E}'),
+            Just('\u{3A3}'),
+            Just('\u{FEFF}'),
+            Just('\u{200B}'),
+            Just('\u{A0}'),
+            Just('!'),
+            Just('\n'),
+            Just('\r'),
+            any::<char>(),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2000))]
+
+        /// Arbitrary unicode never panics either function, and anything parsed
+        /// as a command is flagged as an attempt.
+        #[test]
+        fn prop_arbitrary_unicode_never_panics_and_parse_implies_attempt(
+            s in proptest::collection::vec(tricky_char(), 0..40)
+                .prop_map(|v| v.into_iter().collect::<String>()),
+        ) {
+            let attempt = looks_like_command_attempt(&s);
+            if parse_comment_command(&s) != CommentCommand::Unknown {
+                prop_assert!(attempt);
+            }
+        }
+
+        /// Multi-byte characters mixed into/around the command prefixes.
+        #[test]
+        fn prop_unicode_near_command_prefix_never_panics(
+            lead in proptest::collection::vec(tricky_char(), 0..3)
+                .prop_map(|v| v.into_iter().collect::<String>()),
+            cmd in prop_oneof![Just("!set-version"), Just("!release"), Just("!SET-VERSION"), Just("!Release")],
+            mid in proptest::collection::vec(tricky_char(), 0..3)
+                .prop_map(|v| v.into_iter().collect::<String>()),
+            tail in "[a-zA-Z0-9. -]{0,8}",
+        ) {
+            for body in [
+                format!("{lead}{cmd}{mid}{tail}"),
+                format!("{cmd}{mid}{tail}"),
+                format!("{lead}{cmd} {tail}{mid}"),
+                format!("{}{mid}{}", &cmd[..cmd.len() / 2], &cmd[cmd.len() / 2..]),
+            ] {
+                let attempt = looks_like_command_attempt(&body);
+                if parse_comment_command(&body) != CommentCommand::Unknown {
+                    prop_assert!(attempt);
+                }
+            }
+        }
+    }
 }

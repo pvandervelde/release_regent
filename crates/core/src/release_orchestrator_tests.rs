@@ -26,6 +26,9 @@ use tracing_test::traced_test;
 // in the project's "Rules & Tips".
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Recorded `update_pull_request` call: (number, title, body, state).
+type UpdatedPrCall = (u64, Option<String>, Option<String>, Option<String>);
+
 /// State shared inside `TestGitHub`.
 #[derive(Default)]
 struct TestState {
@@ -40,7 +43,7 @@ struct TestState {
     /// Recorded `create_pull_request` calls.
     created_prs: Vec<CreatePullRequestParams>,
     /// Recorded `update_pull_request` calls: (number, title, body, state).
-    updated_prs: Vec<(u64, Option<String>, Option<String>, Option<String>)>,
+    updated_prs: Vec<UpdatedPrCall>,
     /// Recorded `delete_branch` calls: branch name.
     deleted_branches: Vec<String>,
     /// Recorded `force_update_branch` calls: (branch_name, sha).
@@ -128,7 +131,7 @@ impl TestGitHub {
         self.state.lock().await.created_prs.clone()
     }
 
-    async fn updated_prs(&self) -> Vec<(u64, Option<String>, Option<String>, Option<String>)> {
+    async fn updated_prs(&self) -> Vec<UpdatedPrCall> {
         self.state.lock().await.updated_prs.clone()
     }
 
@@ -138,10 +141,6 @@ impl TestGitHub {
 
     async fn force_updated_branches(&self) -> Vec<(String, String)> {
         self.state.lock().await.force_updated_branches.clone()
-    }
-
-    async fn upserted_files(&self) -> Vec<(String, String)> {
-        self.state.lock().await.upserted_files.clone()
     }
 
     async fn batch_commits(&self) -> Vec<(String, Vec<String>, String)> {

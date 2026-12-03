@@ -155,7 +155,7 @@ fn test_not_found_error_creation() {
     let ctx = ErrorContext::new("get_release_by_tag", "mock");
     let with_ctx = CoreError::NotFound {
         resource: "r".to_string(),
-        context: Some(ctx),
+        context: Some(Box::new(ctx)),
     };
     assert!(with_ctx.context().is_some());
     assert!(CoreError::not_found("r").context().is_none());

@@ -386,7 +386,6 @@ pub trait VersionCalculator: Send + Sync {
     ///
     /// # Errors
     /// - `CoreError::InvalidInput` - Invalid commit message format
-    #[allow(clippy::result_large_err)] // CoreError is intentionally large; established pattern
     fn parse_conventional_commit(&self, commit_message: &str)
         -> CoreResult<Option<CommitAnalysis>>;
 
@@ -407,7 +406,6 @@ pub trait VersionCalculator: Send + Sync {
     /// # Errors
     /// - `CoreError::Versioning` - Invalid version bump operation
     /// - `CoreError::InvalidInput` - Invalid version or bump parameters
-    #[allow(clippy::result_large_err)] // CoreError is intentionally large; established pattern
     fn apply_version_bump(
         &self,
         current_version: SemanticVersion,
@@ -512,7 +510,6 @@ impl VersionCalculator for Arc<dyn VersionCalculator + Send + Sync> {
         (**self).default_strategy()
     }
 
-    #[allow(clippy::result_large_err)]
     fn parse_conventional_commit(
         &self,
         commit_message: &str,
@@ -520,7 +517,6 @@ impl VersionCalculator for Arc<dyn VersionCalculator + Send + Sync> {
         (**self).parse_conventional_commit(commit_message)
     }
 
-    #[allow(clippy::result_large_err)]
     fn apply_version_bump(
         &self,
         current_version: SemanticVersion,

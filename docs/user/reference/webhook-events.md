@@ -44,7 +44,8 @@ Every incoming webhook request is validated before any processing occurs:
 
 - Checks whether the comment body starts with `!set-version` or `!release`.
 - If yes, and the posting user has write access, processes the
-  [PR comment command](pr-commands.md).
+  [PR comment command](pr-commands.md). A command from a user without write access is logged
+  and counted as rejected but receives no reply on the PR.
 - If no recognised command is found, ignores the event.
 
 **Response**: `200 OK`.

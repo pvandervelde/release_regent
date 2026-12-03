@@ -46,3 +46,10 @@ path = "fuzz_targets/fuzz_event_type_from_str.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_looks_like_command_attempt"
+path = "fuzz_targets/fuzz_looks_like_command_attempt.rs"
+test = false
+doc = false
+bench = false

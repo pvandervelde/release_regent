@@ -6,8 +6,8 @@ use crate::{
         },
         github_operations::{
             CollaboratorPermission, CreatePullRequestParams, CreateReleaseParams, FileUpdate,
-            GitHubOperations, GitUser, IssueComment, Label, PullRequest, PullRequestBranch,
-            Release, Repository, Tag, UpdateReleaseParams,
+            GitHubOperations, GitUser, IssueComment, Label, PullRequest, Release, Tag,
+            UpdateReleaseParams,
         },
     },
     versioning::SemanticVersion,

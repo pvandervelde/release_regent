@@ -382,9 +382,20 @@ configuration are all implemented and tested
 
 - Commands are only processed when `VersioningConfig::allow_override = true`
 - Commenter must have `Write`, `Maintain`, or `Admin` permission on the repository;
-  commands from users with insufficient permission produce a `❌` rejection comment
-  identifying the commenter and explaining the permission requirement
-- Commands on closed or merged PRs are silently ignored
+  commands from users with insufficient permission are rejected **silently** (no PR
+  comment); the attempt is logged at `WARN` and counted as `insufficient_permission`
+- Commands on closed or merged PRs are silently ignored and are never logged or counted as
+  rejections, regardless of `allow_override`
+- `!release` posted on the release PR (head branch `release/v*`, same-repository head,
+  authored by the App's bot identity, the same definition as the `!set-version` guard) is
+  rejected with a reply asking the commenter to post it on the feature PR; no label changes.
+  A lookalike branch that fails the fork or author check is treated as a feature PR
+- Every rejected command (reasons `insufficient_permission`, `invalid_syntax`,
+  `wrong_pr_type`, `commands_disabled`, `invalid_version`) emits one `WARN` event
+  (`repository`, `pr_number`, `actor`, `reason`) and increments the
+  `release_regent.command.rejected` counter labelled by `reason`; a failed bot-login, PR or
+  permission lookup propagates as an error and records nothing. The counter is a no-op
+  until OpenTelemetry export is wired in (#210). See BA-76
 - `!set-version` is only accepted when posted on the active release PR (head branch
   matching `release/v*`); if posted on any other open PR, a scope rejection comment is
   posted and the event is acknowledged without modifying any PR

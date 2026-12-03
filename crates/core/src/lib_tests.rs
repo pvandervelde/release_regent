@@ -819,13 +819,6 @@ impl TestGitHubForLib {
         self
     }
 
-    /// Make `search_pull_requests` return an error when the query contains
-    /// the specified label name.  Other searches succeed normally.
-    fn with_fail_search_for_label(mut self, label: impl Into<String>) -> Self {
-        self.fail_search_for_label = Some(label.into());
-        self
-    }
-
     /// Make `remove_label` return a network error for the specified PR number.
     fn with_fail_remove_label_for_pr(mut self, pr_number: u64) -> Self {
         self.fail_remove_label_for_pr = Some(pr_number);

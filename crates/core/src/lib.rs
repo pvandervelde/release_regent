@@ -207,6 +207,7 @@
 //! - **Audit Logging**: Structured logging with correlation IDs for security monitoring
 
 pub mod changelog;
+pub mod command_rejection;
 pub mod comment_command_processor;
 pub mod config;
 pub(crate) mod default_version_calculator;
