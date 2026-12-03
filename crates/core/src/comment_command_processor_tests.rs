@@ -4212,6 +4212,27 @@ fn test_looks_like_command_attempt_unrelated_bang_command_returns_false() {
     assert!(!looks_like_command_attempt("!setversion 1.0.0"));
 }
 
+#[test]
+fn test_command_word_requires_boundary() {
+    for body in [
+        "!releases",
+        "!release-notes",
+        "!release_candidate",
+        "!releasemajor",
+        "!set-versions 1.0.0",
+        "!set-version1.0.0",
+        "> !release major",
+    ] {
+        assert!(!looks_like_command_attempt(body), "{body}");
+        assert_eq!(
+            parse_comment_command(body),
+            CommentCommand::Unknown,
+            "{body}"
+        );
+    }
+    assert!(looks_like_command_attempt("!release	major"));
+}
+
 mod command_attempt_properties {
     use super::*;
     use proptest::prelude::*;
@@ -4247,9 +4268,9 @@ mod command_attempt_properties {
             before in "([a-z ,.]{0,30}\n){0,4}",
             after in "(\n[a-z ,.]{0,30}){0,4}",
             ws in "[ \t]{0,5}",
-            suffix in "[a-z0-9 .-]{0,10}",
+            suffix in "( [a-z0-9 .-]{0,10})?",
         ) {
-            let body = format!("{before}{ws}!release {suffix}{after}");
+            let body = format!("{before}{ws}!release{suffix}{after}");
             prop_assert!(looks_like_command_attempt(&body));
         }
     }

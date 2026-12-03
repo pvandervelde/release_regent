@@ -35,5 +35,5 @@ opentelemetry = { workspace = true }
 proptest = { workspace = true }
 tokio-test = { workspace = true }
 tracing-test = { workspace = true }
-opentelemetry_sdk = { workspace = true }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 release_regent_testing = { path = "../testing" }

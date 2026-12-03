@@ -27,6 +27,12 @@ reply** on the PR. The attempt is only logged and counted (see [Audit trail](#au
 
 ---
 
+The command word must be followed by a space or the end of the line. Text such as `!releases` or
+`!releaseminor` is treated as an ordinary comment.
+
+`invalid_syntax` and `commands_disabled` rejections are recorded before the permission check, so
+they include comments from users without write access.
+
 ## `!set-version`
 
 Set an exact version on a release PR.

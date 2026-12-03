@@ -9,7 +9,10 @@ event with the message `command rejected` and the fields `repository`, `pr_numbe
 `commands_disabled` or `invalid_version`.
 
 Only attempted commands (comment lines starting with `!set-version` or `!release`) are
-recorded; ordinary comments, comments from bot accounts, comments on PRs that are not open
+recorded. The command word must be followed by whitespace or the end of the line, so text
+such as `!releases`, `!releaseminor` or `!set-version1.0.0` is ignored (the last two were
+previously accepted as commands). `invalid_syntax` and `commands_disabled` are recorded before
+any permission check, so they include commenters without write access. Ordinary comments, comments from bot accounts, comments on PRs that are not open
 (whatever `allow_override` is set to) and accepted commands are not. If the lookup of the App's
 bot login, the PR or the commenter's permission fails, the error is returned so the event is
 retried, and nothing is recorded.

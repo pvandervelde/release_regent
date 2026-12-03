@@ -1086,7 +1086,7 @@ pub fn parse_comment_command(body: &str) -> CommentCommand {
         let trimmed = line.trim();
         let lower = trimmed.to_lowercase();
 
-        if lower.starts_with("!set-version") {
+        if starts_with_command(&lower, "!set-version") {
             // Slice the version argument from the *original* trimmed line so that
             // pre-release/build identifiers (e.g. "2.0.0-RC.1") are not lowercased.
             let version_str = trimmed["!set-version".len()..].trim();
@@ -1099,7 +1099,7 @@ pub fn parse_comment_command(body: &str) -> CommentCommand {
             continue;
         }
 
-        if lower.starts_with("!release") {
+        if starts_with_command(&lower, "!release") {
             // Extract the bump dimension from the original trimmed line and
             // lowercase only that part for case-insensitive matching.
             let rest = trimmed["!release".len()..].trim().to_lowercase();
@@ -1115,14 +1115,21 @@ pub fn parse_comment_command(body: &str) -> CommentCommand {
     CommentCommand::Unknown
 }
 
+/// Returns `true` when `line` begins with `command` as a whole word: the command
+/// is followed by whitespace or the end of the line.
+fn starts_with_command(line: &str, command: &str) -> bool {
+    line.strip_prefix(command)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+}
+
 /// Returns `true` when any line of `body`, trimmed and lowercased, starts with
-/// `!set-version` or `!release` — i.e. the author evidently attempted to issue
+/// the word `!set-version` or `!release` — i.e. the author evidently attempted to issue
 /// a command, even if it is malformed.
 #[must_use]
 pub fn looks_like_command_attempt(body: &str) -> bool {
     body.lines().any(|line| {
         let lower = line.trim().to_lowercase();
-        lower.starts_with("!set-version") || lower.starts_with("!release")
+        starts_with_command(&lower, "!set-version") || starts_with_command(&lower, "!release")
     })
 }
 

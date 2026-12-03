@@ -54,7 +54,7 @@ clap = { version = "4.4", features = ["derive"] }
 
 # Observability
 opentelemetry = "0.33"
-opentelemetry_sdk = { version = "0.33", features = ["metrics", "testing"] }
+opentelemetry_sdk = { version = "0.33", features = ["metrics"] }
 
 # Azure
 azure_identity = "1.0"

@@ -12,6 +12,16 @@ and is rejected with a reply when posted on the release PR. Every rejected comma
 labelled by reason; closed/merged-PR comments are never recorded. See ADR-004's 2026-12-01
 amendment for details; the counter's export is tracked in #210.
 
+- **Rejections recorded before the permission check:** `invalid_syntax` and `commands_disabled`
+  are recorded without looking up the commenter's permission, so any commenter (on a public
+  repository, anyone) can produce these log events and increments. This is accepted: checking
+  first would let anonymous comments spend GitHub API quota, and would break the no-API-calls
+  rule for `allow_override = false`. Do not read these two reasons as activity by collaborators.
+- **Command word boundary:** the command keyword must be followed by whitespace or the end of the
+  line, so `!releases` or `!release-notes` are ordinary text.
+- **Extra API calls:** `!release` now fetches the PR, and also the App's bot login when the head
+  ref matches the release branch prefix, to apply the release-PR guard.
+
 ## Context
 
 Release Regent derives the next release version from conventional commit messages.
