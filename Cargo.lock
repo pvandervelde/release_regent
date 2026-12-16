@@ -513,7 +513,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tokio-stream",
- "walkdir",
+ "walkdir 2.5.0",
 ]
 
 [[package]]
@@ -1493,7 +1493,7 @@ checksum = "0bf760ebf69878d9fd8f110c89703d90ce35095324d1f1edcb595c63945ee757"
 dependencies = [
  "bitflags",
  "ignore",
- "walkdir",
+ "walkdir 2.5.0",
 ]
 
 [[package]]
@@ -1884,7 +1884,7 @@ dependencies = [
  "memchr",
  "regex-automata",
  "same-file",
- "walkdir",
+ "walkdir 2.5.0",
  "winapi-util",
 ]
 
@@ -1964,7 +1964,7 @@ dependencies = [
  "log",
  "simd_cesu8",
  "thiserror 2.0.21",
- "walkdir",
+ "walkdir 2.5.0",
  "windows-link",
 ]
 
@@ -3368,7 +3368,7 @@ dependencies = [
  "toml 1.2.1+spec-1.1.0",
  "tracing",
  "tracing-test",
- "walkdir",
+ "walkdir 3.1.1",
 ]
 
 [[package]]
@@ -3498,7 +3498,7 @@ dependencies = [
  "include-flate",
  "rust-embed-impl",
  "rust-embed-utils",
- "walkdir",
+ "walkdir 2.5.0",
 ]
 
 [[package]]
@@ -3512,7 +3512,7 @@ dependencies = [
  "quote",
  "rust-embed-utils",
  "syn 2.0.119",
- "walkdir",
+ "walkdir 2.5.0",
 ]
 
 [[package]]
@@ -3523,7 +3523,7 @@ checksum = "915e33dccbe7deb2b8a342dc4c517503fe85e0230ddbae40a4fb0220493dad9b"
 dependencies = [
  "include-flate",
  "sha2 0.11.1",
- "walkdir",
+ "walkdir 2.5.0",
 ]
 
 [[package]]
@@ -4791,6 +4791,18 @@ checksum = "29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b"
 dependencies = [
  "same-file",
  "winapi-util",
+]
+
+[[package]]
+name = "walkdir"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d99cfc326f8bdfc7d9b8db9c2f02873a493eb56853f75a568893b4a9eaa843c2"
+dependencies = [
+ "cc",
+ "libc",
+ "same-file",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
