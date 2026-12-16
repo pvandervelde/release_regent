@@ -76,7 +76,7 @@ hex = "0.4"
 # Additional utilities
 base64 = "0.23"
 dirs = "7.0"
-walkdir = "2.5"
+walkdir = "3.0"
 jsonschema = "0.59"
 once_cell = "1.21"
 regex = "1.12"
